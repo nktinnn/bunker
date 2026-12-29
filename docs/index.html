@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/svg+xml" href="./bunker.svg">
   <title>БУНКЕР — Игра выживания</title>
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=2">
 </head>
 <body>
 <div id="offline" hidden>Нет соединения · восстанавливаем связь…</div>
@@ -86,7 +86,7 @@
       <button class="btn-ghost" onclick="editDecks()">Изменить колоды</button>
       <div class="grid-2">
         <label>Мест в убежище<input id="seats" type="number" value="2" min="1" max="15"></label>
-        <label>Обсуждение, сек.<input id="seconds" type="number" value="180" min="15" max="3600"></label>
+        <p id="mandatory-info"></p>
       </div>
       <p id="deck-info"></p>
     </div>
@@ -99,7 +99,7 @@
   </div>
 
   <p id="waiting">Ведущий выбирает настройки партии…</p>
-  <button class="btn-ghost" onclick="leave()">На главную</button>
+  <button class="btn-ghost" id="exit-lobby" onclick="leave()">Выйти из лобби</button>
 </div>
 <div class="screen" id="screen-editor">
   <h2>Редактор колод</h2>
@@ -129,11 +129,7 @@
 
   <!-- Dynamic phase content -->
   <div id="game-phase-content"></div>
-  <form class="card" id="chat" hidden>
-    <h3>Чат комнаты</h3>
-    <div id="messages" aria-live="polite"></div>
-    <div class="row"><input id="message" maxlength="400" placeholder="Написать всем" aria-label="Сообщение"><button class="btn-ghost">Отправить</button></div>
-  </form>
+
 
 </div>
 
@@ -171,13 +167,13 @@
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-database-compat.js"></script>
 
 <!-- Game modules -->
-<script src="vendor/qrcode.js"></script>
-<script src="js/scenarios.js"></script>
-<script src="js/game-engine.js"></script>
-<script src="js/firebase-manager.js"></script>
-<script src="js/timer.js"></script>
-<script src="js/editor.js"></script>
-<script src="js/app.js"></script>
+<script src="vendor/qrcode.js?v=2"></script>
+<script src="js/scenarios.js?v=2"></script>
+<script src="js/game-engine.js?v=2"></script>
+<script src="js/firebase-manager.js?v=2"></script>
+<script src="js/table.js?v=2"></script>
+<script src="js/editor.js?v=2"></script>
+<script src="js/app.js?v=2"></script>
 
 </body>
 </html>

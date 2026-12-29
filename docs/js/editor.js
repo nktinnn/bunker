@@ -9,7 +9,7 @@ const storageKey = 'bunker.decks.v1';
 async function loadDecks() {
   decks = await Promise.all(
     ['cards', 'archive'].map(async (file) =>
-      validateDeck(await (await fetch('./data/cards/' + file + '.json')).json()),
+      validateDeck(await (await fetch('./data/cards/' + file + '.json?v=2')).json()),
     ),
   );
   try {
@@ -51,8 +51,9 @@ function category(index) {
   panel.innerHTML = `<label>Название категории<input id="cat-name" maxlength="500"></label>
     <div class="row"><label><input id="enabled" type="checkbox"> В игре</label>
     <select aria-label="Назначение" id="kind"><option value="trait">Карта игрока</option>
-    <option value="action">Спецдействие</option><option value="disaster">Катастрофа</option><option value="bunker">Убежище</option></select>
+    <option value="action">Спецдействие</option><option value="disaster">Катастрофа</option><option value="bunker">Убежище</option><option value="threat">Угроза</option><option value="facility">Карта бункера</option></select>
     <button class="btn-danger" id="remove-cat">Удалить категорию</button></div>
+    <label id="mandatory"><input id="required" type="checkbox"> Обязательно раскрыть до свободных ходов</label>
     <p id="category-rule"></p><p>Для ручного выбора ресурсов добавьте в конец карты, например, [Вода, Ремонт]. Возможные ресурсы — Пища, Вода, Энергия, Медицина, Ремонт, Связь, Разведка, Организация. Без скобок действуют ключевые слова.</p>
     <p>Вес 0 исключает карту. При весе 2 шанс на первом вытягивании вдвое выше, чем при 1. Карты выбираются без повторов до исчерпания набора.</p>
     <div class="edit-line"><span>Текст карты</span><span>Вес</span></div>
@@ -66,7 +67,13 @@ function category(index) {
   $('enabled').checked = c.enabled;
   $('enabled').onchange = (e) => (c.enabled = e.target.checked);
   $('kind').value = c.kind;
-  $('kind').onchange = (e) => (c.kind = e.target.value);
+  $('mandatory').hidden = c.kind !== 'trait';
+  $('required').checked = c.required ?? ['Профессия', 'Пол', 'Гендер', 'Возраст'].includes(c.name);
+  $('required').onchange = (e) => (c.required = e.target.checked);
+  $('kind').onchange = (e) => {
+    c.kind = e.target.value;
+    category(index);
+  };
   $('remove-cat').onclick = () => {
     if (!confirm('Удалить категорию вместе с картами?')) return;
     draft.categories.splice(index, 1);
@@ -88,6 +95,15 @@ function category(index) {
       row.remove();
       dirty = true;
     };
+    if (c.kind === 'action') {
+      const effect = document.createElement('select');
+      effect.setAttribute('aria-label', 'Эффект карты');
+      effect.innerHTML =
+        '<option value="reveal">Открыть категорию у всех</option><option value="shuffle">Перемешать категорию</option><option value="steal">Украсть багаж</option>';
+      effect.value = card.effect || 'reveal';
+      effect.onchange = () => (card.effect = effect.value);
+      row.append(effect);
+    }
     $('lines').append(row);
     return input;
   }

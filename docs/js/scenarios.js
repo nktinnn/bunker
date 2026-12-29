@@ -139,6 +139,7 @@ const guidance = {
   Профессия:
     'Назовите задачу на первую смену. Профильный навык даёт один вклад в соответствующий ресурс.',
   'Тип персонажа': 'Обсудите условия обслуживания и питания. Сам тип очков не даёт.',
+  Пол: 'Меняет портрет. На очки экипажа не влияет.',
   Гендер: 'Часть биографии. На расчёт выживания не влияет.',
   Возраст: 'Расскажите о предыдущем опыте. Сам возраст не даёт бонусов или штрафов.',
   Багаж: 'Опишите применение предмета. Каждый указанный ресурс засчитывается один раз за карту.',
@@ -148,7 +149,7 @@ const guidance = {
   Фобия: 'Выберите напарника на случай паники. Автоматического штрафа нет.',
   Особенность:
     'Объясните, когда пригодится ваша способность. Указанный навык добавляется к ресурсам экипажа.',
-  Спецдействие: 'Можно сыграть один раз в обсуждении. На итоговые ресурсы не влияет.',
+  Спецдействие: 'Вместо свободного хода откройте ряд, перемешайте карты или украдите один предмет.',
 };
 function skills(label, text) {
   if (['Тип персонажа', 'Гендер', 'Возраст', 'Здоровье', 'Фобия', 'Пол', 'Фобии'].includes(label))
@@ -196,8 +197,18 @@ function assess(settings, crew, scenario) {
   for (const { name, cards } of crew)
     settings.labels.forEach((label, i) => {
       const card = cards['c' + i];
-      for (const k of skills(label, card)) sources[k].push(name + ' · ' + card);
+      for (const item of Array.isArray(card) ? card : [card])
+        for (const k of skills(label, item)) sources[k].push(name + ' · ' + item);
     });
+  for (const item of settings.facilities || [])
+    for (const k of skills('Карта бункера', item)) sources[k].push(item);
+  const losses = [];
+  for (const threat of settings.threats || []) {
+    for (const k of skills('Угроза', threat)) {
+      const lost = sources[k].pop();
+      losses.push(threat + ' · ' + (lost ? 'потерян ресурс от ' + lost : 'ресурса не было'));
+    }
+  }
   const target = Math.ceil(crew.length / 4);
   const percent = Math.round(
     (100 * scenario.needs.reduce((sum, k) => sum + Math.min(target, sources[k].length), 0)) /
@@ -207,6 +218,7 @@ function assess(settings, crew, scenario) {
   const completed = goals.every((g) => g.needs.every((k) => sources[k].length >= target));
   return {
     sources,
+    losses,
     percent,
     target,
     survived,

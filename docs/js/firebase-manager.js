@@ -32,39 +32,112 @@ class FirebaseManager {
     if (!/^[A-HJ-NP-Z2-9]{4}$/.test(code)) throw Error('Укажите код из 4 знаков');
     this.base = this.db.ref('rooms/' + code);
     const board = this.base.child('board');
-    if (create) {
+    this.board = board;
+    name = name.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+    const member = board.child('players/' + this.uid);
+    if (create || !(await member.get()).exists()) {
+      if (!name) throw Error('Введите имя');
+      if (!/^[a-zа-яё0-9 _-]{1,20}$/iu.test(name))
+        throw Error('Для имени используйте буквы, цифры, пробел, дефис или подчёркивание');
+      const change = {
+        ['players/' + this.uid]: name,
+        ['names/n' + name.toLowerCase()]: this.uid,
+        count: firebase.database.ServerValue.increment(1),
+      };
+      if (create) change.host = this.uid;
       try {
-        await board.child('host').set(this.uid);
+        await board.update(change);
       } catch (e) {
-        if (e.code === 'PERMISSION_DENIED') e.collision = true;
-        throw e;
+        if (e.code !== 'PERMISSION_DENIED') throw e;
+        if (create) {
+          e.collision = true;
+          throw e;
+        }
+        throw Error('Имя занято или вход закрыт. Проверьте код и выберите другое имя.');
       }
     }
-    const member = board.child('players/' + this.uid);
-    if (!(await member.get()).exists()) {
-      if (!name) throw Error('Введите имя');
-      await board.update({
-        ['players/' + this.uid]: name,
-        count: firebase.database.ServerValue.increment(1),
-      });
-    }
     localStorage.setItem('lastRoom', code);
-    board.on('value', (snap) => render(snap.val()), onError);
+    this.cleanupArmed = false;
+    const watch = (value) => {
+      const solo = value?.host === this.uid && value.count === 1 && value.step == null;
+      if (solo && !this.cleanupArmed) {
+        this.cleanupArmed = true;
+        this.base
+          .onDisconnect()
+          .remove()
+          .catch(() => {
+            this.cleanupArmed = false;
+          });
+      }
+      if (!solo && this.cleanupArmed) {
+        this.cleanupArmed = false;
+        this.base.onDisconnect().cancel().catch(onError);
+      }
+    };
+    this.db.ref('.info/connected').on('value', (snap) => {
+      if (!snap.val()) this.cleanupArmed = false;
+      else if (this.latest) watch(this.latest);
+    });
+    board.on(
+      'value',
+      (snap) => {
+        const value = snap.val();
+        this.latest = value;
+        if (this.leaving) return;
+        watch(value);
+        if (value) render(value);
+      },
+      (e) => {
+        if (!this.leaving) onError(e);
+      },
+    );
   }
 
-  async start(deal) {
+  async leave(room) {
+    this.leaving = true;
+    try {
+      if (room.step == null) {
+        if (room.host === this.uid) {
+          if (room.count > 1) return;
+          await this.base.remove();
+        } else {
+          const name = room.players[this.uid];
+          await this.board.update({
+            ['players/' + this.uid]: null,
+            ['names/n' + name.toLowerCase()]: null,
+            count: firebase.database.ServerValue.increment(-1),
+          });
+        }
+      }
+      localStorage.removeItem('lastRoom');
+    } catch (e) {
+      this.leaving = false;
+      throw e;
+    }
+  }
+
+  async start(deal, room) {
     await this.base.update({
       pool: deal.pool,
       'board/settings': deal.settings,
       'board/step': 0,
-      'board/started': firebase.database.ServerValue.TIMESTAMP,
+      'board/queues/r0': makeQueue(playerOrder(room), deal.settings.required),
     });
   }
-
-  async advance(step) {
-    await this.base
-      .child('board')
-      .update({ step: step + 1, started: firebase.database.ServerValue.TIMESTAMP });
+  async advance(room) {
+    const step = room.step + 1,
+      update = { step };
+    if (step % 2 === 0)
+      update['queues/r' + step / 2] = makeQueue(standings({ ...room, step }).alive, [], step / 2);
+    await this.board.update(update);
+  }
+  move(turn, key, text, target) {
+    const move = { key };
+    if (text !== undefined) move.text = text;
+    if (target !== undefined) move.target = target;
+    const update = { ['moves/' + turn.round + '/' + turn.key]: move };
+    if (key.startsWith('a')) update['used/' + this.uid + '/' + key] = turn.round + '_' + turn.key;
+    return this.board.update(update);
   }
 
   // Claim a single opaque slot. Neither claims nor owners are publicly listed.

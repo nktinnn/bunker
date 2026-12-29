@@ -15,6 +15,7 @@ function showToast(msg, type = '') {
 }
 
 const fm = firebaseManager;
+let publishing = false;
 let room, code, hand, specials, ready, drawing, entering;
 const host = () => fm.uid === room.host;
 const selected = () => decks[+$('deck').value];
@@ -51,7 +52,11 @@ async function init() {
   ready = true;
   $('connection').textContent = 'Связь установлена';
   const last = localStorage.getItem('lastRoom');
-  if (last) {
+  if (
+    last &&
+    /^[A-HJ-NP-Z2-9]{4}$/.test(last) &&
+    (await fm.db.ref('rooms/' + last + '/board/players/' + fm.uid).get()).exists()
+  ) {
     $('resume').hidden = false;
     $('resume').textContent = 'Вернуться · ' + last;
     $('resume').onclick = () => enter(last, '', false);
@@ -69,7 +74,11 @@ function joinRoom() {
   enter($('join-code').value.trim().toUpperCase(), $('join-name').value.trim(), false);
 }
 function leave() {
-  location.reload();
+  run(async () => {
+    await fm.leave(room);
+    history.replaceState(null, '', location.pathname);
+    location.reload();
+  });
 }
 async function copyRoomCode() {
   await navigator.clipboard.writeText(code);
@@ -84,24 +93,6 @@ async function enter(key, name, create, retries = 4) {
   code = key;
   try {
     await fm.enter(key, name, create, render, error);
-    fm.base
-      .child('chat')
-      .limitToLast(60)
-      .on(
-        'value',
-        (snap) => {
-          const list = $('messages');
-          list.replaceChildren();
-          snap.forEach((child) => {
-            const { uid, text } = child.val();
-            const line = document.createElement('p');
-            line.textContent = (room?.players[uid] || 'Игрок') + ' · ' + text;
-            list.append(line);
-          });
-          list.scrollTop = list.scrollHeight;
-        },
-        error,
-      );
   } catch (e) {
     entering = false;
     if (create && e.collision && retries > 0) return enter(generateRoomCode(), name, true, retries - 1);
@@ -145,6 +136,21 @@ function lobby() {
     .join('');
   $('host-controls').style.display = host() ? 'block' : 'none';
   $('waiting').hidden = host();
+  $('exit-lobby').textContent = host()
+    ? room.count === 1
+      ? 'Закрыть пустую комнату'
+      : 'На главную · сохранить комнату'
+    : 'Выйти из лобби';
+  const required = selected().categories.filter(
+    (c) =>
+      c.enabled &&
+      c.kind === 'trait' &&
+      (c.required ?? ['Профессия', 'Пол', 'Гендер', 'Возраст'].includes(c.name)),
+  );
+  $('mandatory-info').textContent =
+    'Обязательные круги · ' +
+    (required.map((c) => c.name).join(', ') || 'нет') +
+    '. Затем свободный ход каждого игрока.';
   $('btn-start-game').disabled = room.count < 3;
   $('start-hint').textContent = room.count < 3 ? 'Ждём ещё игроков. Минимум трое.' : '';
   const short = selected().categories.filter(
@@ -157,29 +163,26 @@ function lobby() {
 
 function startGame() {
   run(async () => {
-    const seconds = $('seconds').valueAsNumber;
-    if (!Number.isInteger(seconds) || seconds < 15 || seconds > 3600)
-      throw Error('Обсуждение от 15 до 3600 секунд');
-    const deal = distributeCards(selected(), room.count, $('seats').valueAsNumber, seconds);
-    if (!deal.settings.world.length) delete deal.settings.world;
-    await fm.start(deal);
+    const deal = distributeCards(selected(), room.count, $('seats').valueAsNumber);
+    await fm.start(deal, room);
   });
 }
 
 function render(value) {
   room = value;
-  timerController.stop();
+
   if (room.step == null) {
     if (!$('screen-editor').classList.contains('active')) showScreen('screen-lobby');
     lobby();
     return;
   }
-  $('chat').hidden = false;
+
   const { alive, history } = standings(room);
-  const { seats, labels, actions = {}, world = [], seconds } = room.settings;
+  const { seats, labels } = room.settings;
+  const actions = room.settings.seconds ? {} : room.settings.actions || {};
   const round = Math.floor(room.step / 2);
   const voting = room.step % 2 === 1;
-  const active = alive.includes(fm.uid);
+
   const name = (id) => escapeHTML(room.players[id]) + (id === fm.uid ? ' (вы)' : '');
   const log = history
     .map(
@@ -196,7 +199,6 @@ function render(value) {
     )
     .join('');
   if (alive.length <= seats) {
-    $('chat').hidden = true;
     showScreen('screen-final');
     $('final-winners').innerHTML = alive.map((id) => '<b>' + name(id) + '</b>').join('');
     $('final-stats').innerHTML = log;
@@ -205,7 +207,11 @@ function render(value) {
   }
   showScreen('screen-game');
   $('status-round').textContent = 'Раунд ' + (round + 1);
-  $('status-phase').textContent = voting ? 'Голосование' : 'Обсуждение';
+  $('status-phase').textContent = voting
+    ? 'Голосование'
+    : currentTurn(room)
+      ? 'Раскрытие'
+      : 'Обсуждение';
   $('status-alive').textContent = alive.length + ' игроков · ' + seats + ' мест';
   const content = $('game-phase-content');
   if (!hand) {
@@ -232,46 +238,69 @@ function render(value) {
   const votes = room.votes?.[key] || {};
   const eligible = voters(alive, history);
   const voted = eligible.filter((id) => alive.includes(votes[id])).length;
-  const opened = room.open?.[key] || {};
-  let html =
-    '<div class="card"><h3>' +
-    escapeHTML(room.settings.deck) +
-    '</h3>' +
-    world.map((text) => '<p>' + escapeHTML(text) + '</p>').join('') +
-    briefing(room.settings) +
-    '</div>';
-  if (history.length) html += '<details open><summary>Итоги голосований</summary>' + log + '</details>';
-  html += '<section class="card">';
-  if (alive.length === 2)
-    html += '<p>Последний выбывший участвует в решающем голосовании · ' + name(eligible[2]) + '</p>';
-  if (!eligible.includes(fm.uid)) html += '<b>Вы выбыли и наблюдаете за игрой</b>';
-  if (!voting) {
-    html += '<h2>Обсуждение · <span id="clock"></span></h2>';
-    if (round < labels.length) {
-      html +=
-        '<p>Раскрываем · ' +
-        escapeHTML(labels[round]) +
-        ' · ' +
-        escapeHTML(ruleFor(labels[round])) +
-        '</p>';
-      if (active && !opened[fm.uid])
-        html +=
-          '<button id="reveal" class="btn-primary">Раскрыть · ' + escapeHTML(hand[round]) + '</button>';
-    } else html += '<p>Свободное обсуждение</p>';
-    if (active)
-      for (const [action, title] of Object.entries(actions)) {
-        if (!room.played?.[action]?.[fm.uid])
-          html +=
-            '<button class="btn-ghost" data-action="' +
-            escapeHTML(action).replaceAll('"', '&quot;') +
-            '">' +
-            escapeHTML(title) +
-            ' · ' +
-            escapeHTML(specials[action]) +
-            '</button>';
+  if (host() && !voting && room.settings.seconds && !room.queues?.[key]) {
+    run(() => fm.board.child('queues/' + key).set(makeQueue(alive, [], round)));
+    return;
+  }
+  const state = tableState(room);
+  const turn = currentTurn(room);
+  const mine = state.pending.filter((p) => p.id === fm.uid);
+  if (mine.length && !publishing) {
+    publishing = true;
+    run(async () => {
+      try {
+        await fm.board
+          .child('shown/' + fm.uid)
+          .update(Object.fromEntries(mine.map(({ cat }) => [cat, hand[+cat.slice(1)]])));
+      } finally {
+        publishing = false;
       }
-    html += '<p>Обсудите в чате, кто нужен убежищу. Спецдействия выполняйте по договорённости.</p>';
-    if (host()) html += '<button id="advance" class="btn-ghost">Начать голосование</button>';
+      if (room.step % 2 === 0 && tableState(room).pending.some((p) => p.id === fm.uid)) render(room);
+    });
+  }
+  const { rows } = state;
+  const isMine = turn?.uid === fm.uid;
+  const required = turn && turn.must !== 'free';
+  const need = required ? +turn.must.slice(1) : null;
+  let html = '<section class="card command">';
+  if (!voting) {
+    if (state.pending.length)
+      html +=
+        '<h2>Открываем карты…</h2><p>Ожидание · ' +
+        [...new Set(state.pending.map((p) => name(p.id)))].join(', ') +
+        '</p>';
+    else if (turn) {
+      const lap = Math.floor(turn.index / alive.length) * alive.length;
+      const queue = room.queues[key];
+      html +=
+        '<h2>' +
+        (isMine ? 'Ваш ход' : 'Ходит ' + name(turn.uid)) +
+        '</h2><div class="turns">' +
+        alive
+          .map((_, j) => {
+            const id = queue['t' + (lap + j)].uid;
+            return (
+              '<span class="' +
+              (id === turn.uid ? 'now' : lap + j < turn.index ? 'done' : '') +
+              '">' +
+              (lap + j < turn.index ? '✓ ' : '') +
+              name(id) +
+              '</span>'
+            );
+          })
+          .join('') +
+        '</div>';
+      html += required
+        ? '<b>Обязательный круг · ' + escapeHTML(labels[need]) + '</b>'
+        : '<b>Свободный круг</b>';
+      if (isMine)
+        html += required
+          ? '<button id="reveal" class="btn-primary">Открыть · ' + escapeHTML(hand[need]) + '</button>'
+          : choiceMenu(room, state, alive, fm.uid, hand, specials);
+    } else {
+      html += '<h2>Обсуждение</h2><p>Все сделали ход. Решите, кому достанется место в убежище.</p>';
+      if (host()) html += '<button id="advance" class="btn-primary">Начать голосование</button>';
+    }
   } else {
     html += '<h2>Кого исключить?</h2><p>Голосов ' + voted + ' / ' + eligible.length + '</p>';
     if (votes[fm.uid]) html += '<b>Ваш выбор · ' + name(votes[fm.uid]) + '</b>';
@@ -281,76 +310,80 @@ function render(value) {
         (voted < eligible.length ? 'disabled' : '') +
         '>Подвести итоги</button>';
   }
+  if (alive.length === 2) html += '<p>Решающий голос также у ' + name(eligible[2]) + '</p>';
+  if (!eligible.includes(fm.uid)) html += '<p>Вы выбыли и наблюдаете за игрой</p>';
+  html += '</section>';
+  if (state.log.length)
+    html +=
+      '<div class="effects">' + state.log.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') + '</div>';
+  if (history.length) html += '<details><summary>Итоги голосований</summary>' + log + '</details>';
   html +=
-    '</section><details class="card"><summary>Мои карты · только для меня</summary>' +
-    labels
+    '<details class="card"><summary>Мои карты · только для меня</summary><div class="tiles">' +
+    labels.map((l, i) => tile(l, rows[fm.uid]['c' + i] ?? [hand[i]], i)).join('') +
+    '</div>' +
+    Object.entries(specials)
       .map(
-        (label, i) =>
+        ([k, v]) =>
           '<p>' +
-          escapeHTML(label) +
+          escapeHTML(actionInfo(v).title) +
           ' · ' +
-          escapeHTML(hand[i]) +
-          ' <b>' +
-          skills(label, hand[i]).join(' · ') +
-          '</b></p>',
+          (state.used[fm.uid].has(k) ? 'использовано' : actionInfo(v).description) +
+          '</p>',
       )
       .join('') +
     '</details>';
-  for (const id of Object.keys(room.players)) {
+  html += '<section class="card">' + briefing(room.settings) + worldCards(room.settings) + '</section>';
+  for (const id of [...alive, ...playerOrder(room).filter((uid) => !alive.includes(uid))]) {
     const out = !alive.includes(id);
     html +=
-      '<article class="card player ' +
-      (out ? 'out' : '') +
-      '"><b>' +
+      '<article data-player="' +
+      id +
+      '" class="card dossier ' +
+      (out ? 'out' : turn?.uid === id ? 'spotlight' : '') +
+      '"><div class="identity">' +
+      portrait(id, labels, rows[id]) +
+      '<div><h2>' +
       name(id) +
-      (out ? ' · исключён' : '') +
-      '</b>';
-    labels.forEach((label, i) => {
-      const card = room.open?.['r' + i]?.[id];
-      if (card)
-        html +=
-          '<p>' +
-          escapeHTML(label) +
-          ' · ' +
-          escapeHTML(card) +
-          ' <b>' +
-          skills(label, card).join(' · ') +
-          '</b></p>';
-    });
-    for (const [action, title] of Object.entries(actions)) {
-      const played = room.played?.[action]?.[id];
-      if (played)
-        html += '<p class="highlight">' + escapeHTML(title) + ' · ' + escapeHTML(played) + '</p>';
-    }
+      '</h2><p>' +
+      (out
+        ? 'Исключён'
+        : turn?.uid === id
+          ? 'Сейчас ходит'
+          : id === room.host
+            ? 'Ведущий'
+            : 'Участник') +
+      '</p></div></div>';
     if (voting && eligible.includes(fm.uid) && !out && id !== fm.uid && !votes[fm.uid])
       html += '<button class="btn-danger" data-vote="' + id + '">Исключить · ' + name(id) + '</button>';
-    html += '</article>';
+    html +=
+      '<div class="tiles">' +
+      labels.map((l, i) => tile(l, rows[id]['c' + i], i)).join('') +
+      '</div></article>';
   }
+  const open = new Set(
+    [...content.querySelectorAll('details[open]')].map((d) => d.querySelector('summary').textContent),
+  );
   content.innerHTML = html;
+  content.querySelectorAll('details').forEach((d, i) => {
+    d.open = open.has(d.querySelector('summary').textContent);
+  });
+  if ($('reveal'))
+    $('reveal').onclick = () =>
+      run(() => {
+        const cat = required ? turn.must : $('choice').value;
+        return fm.move(turn, cat, hand[+cat.slice(1)]);
+      });
+  if ($('pass')) $('pass').onclick = () => run(() => fm.move(turn, 'pass'));
   content.querySelectorAll('[data-action]').forEach((button) => {
     const action = button.dataset.action;
     button.onclick = () =>
-      run(() => fm.base.child('board/played/' + action + '/' + fm.uid).set(specials[action]));
+      run(() => fm.move(turn, action, specials[action], button.previousElementSibling.value));
   });
-  if ($('reveal')) $('reveal').onclick = () => run(() => fm.submit('open', round, hand[round]));
-  if ($('advance')) $('advance').onclick = () => run(() => fm.advance(value.step));
+  if ($('advance')) $('advance').onclick = () => run(() => fm.advance(value));
   content.querySelectorAll('[data-vote]').forEach((button) => {
     button.onclick = () => run(() => fm.submit('votes', round, button.dataset.vote));
   });
-  if (!voting) {
-    const tick = (n) => ($('clock').textContent = n ? timerController.formatTime(n) : 'время вышло');
-    tick(Math.max(0, seconds - Math.floor((Date.now() - room.started) / 1000)));
-    timerController.start({ duration: seconds, phaseStartedAt: room.started, onTick: tick });
-  }
 }
-
-$('chat').onsubmit = (e) => {
-  e.preventDefault();
-  const text = $('message').value.trim();
-  if (!text) return;
-  $('message').value = '';
-  run(() => fm.base.child('chat').push({ uid: fm.uid, text }));
-};
 
 function briefing(settings) {
   const hazards = (settings.disasters || ['Изоляция']).map(scenarioFor);
@@ -380,7 +413,7 @@ function briefing(settings) {
           '</p>',
       )
       .join('') +
-    '<details><summary>Как выжить и выполнить цель</summary><p>На каждые четыре места с округлением вверх нужна одна единица каждого ресурса. Для выживания обеспечьте хотя бы две трети общей потребности. Излишки одного ресурса не заменяют другой. Для цели нужны все указанные ресурсы в полном объёме. Их можно использовать и для выживания, и для цели.</p><p>В финале карты экипажа автоматически откроются для подсчёта. Карты выбывших не учитываются.</p>' +
+    '<details><summary>Как выжить и выполнить цель</summary><p>Карта бункера добавляет один указанный ресурс, угроза отнимает один, если он есть. На каждые четыре места с округлением вверх нужна одна единица каждого ресурса. Для выживания обеспечьте хотя бы две трети общей потребности. Излишки одного ресурса не заменяют другой. Для цели нужны все указанные ресурсы в полном объёме. Их можно использовать и для выживания, и для цели.</p><p>В финале карты экипажа автоматически откроются для подсчёта. Карты выбывших не учитываются.</p>' +
     settings.labels
       .map((label) => '<p><b>' + escapeHTML(label) + '</b> · ' + escapeHTML(ruleFor(label)) + '</p>')
       .join('') +
@@ -419,7 +452,8 @@ async function finishCrew(alive) {
     }
     return;
   }
-  const crew = alive.map((id) => ({ name: room.players[id], cards: room.crew[id] }));
+  const { rows } = tableState(room);
+  const crew = alive.map((id) => ({ name: room.players[id], cards: { ...room.crew[id], ...rows[id] } }));
   const active = disasters.map(scenarioFor);
   const others = scenarios.filter((s) => !active.includes(s));
   function outcome(s) {
@@ -441,6 +475,7 @@ async function finishCrew(alive) {
       ' · ' +
       goals.map((g) => g.goal).join(' / ') +
       '</p>' +
+      r.losses.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') +
       '<p>' +
       escapeHTML(r.ending) +
       '</p><details><summary>Разбор экипажа</summary><p>Выживание · ' +
@@ -475,7 +510,14 @@ async function finishCrew(alive) {
           escapeHTML(p.name) +
           '</b></p>' +
           labels
-            .map((l, i) => '<p>' + escapeHTML(l) + ' · ' + escapeHTML(p.cards['c' + i]) + '</p>')
+            .map(
+              (l, i) =>
+                '<p>' +
+                escapeHTML(l) +
+                ' · ' +
+                escapeHTML([p.cards['c' + i]].flat().join(' · ') || 'Багаж утрачен') +
+                '</p>',
+            )
             .join(''),
       )
       .join('') +

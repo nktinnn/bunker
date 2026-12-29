@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const server = http.createServer((req, res) => {
-  const file = path.resolve('docs', '.' + req.url);
+  const file = path.resolve('docs', '.' + req.url.split('?')[0]);
   if (
     !file.startsWith(path.resolve('docs') + path.sep) ||
     !fs.statSync(file, { throwIfNoEntry: false })?.isFile()
@@ -33,7 +33,7 @@ async function main() {
     const pages = await Promise.all(
       names.map(async (name, i) => {
         const p = await browser.newPage({ viewport: { width: i ? 375 : 1100, height: 850 } });
-        p.setDefaultTimeout(20000);
+        p.setDefaultTimeout(10000);
         p.on('pageerror', console.error);
         p.on('console', (m) => {
           if (m.type() === 'error') console.log(name, m.text().slice(0, 250));
@@ -59,10 +59,66 @@ async function main() {
       }),
     );
     const [a, b, c] = pages;
+    if (!process.env.GAME_URL) {
+      const dburl = 'http://127.0.0.1:9000/rooms/';
+      async function empty(code) {
+        for (let i = 0; i < 60; i++) {
+          const r = await fetch(dburl + code + '.json?ns=demo-bunker-default-rtdb', {
+            headers: { Authorization: 'Bearer owner' },
+          });
+          assert.ok(r.ok);
+          if ((await r.json()) === null) return;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw Error('Empty room remained in database');
+      }
+      async function lobbyCode() {
+        await a.getByText('Связь установлена').waitFor();
+        await a.fill('#host-name', 'Тест');
+        await a.click('[onclick="createRoom()"]');
+        await a.waitForSelector('#lobby-code');
+        return a.innerText('#lobby-code');
+      }
+      const closing = await lobbyCode();
+      await a.click('#exit-lobby');
+      await a.waitForSelector('#host-name');
+      await empty(closing);
+      const lost = await lobbyCode();
+      await a.reload();
+      await empty(lost);
+      const race = await lobbyCode();
+      await Promise.all(
+        [b, c].map(async (p, i) => {
+          await p.fill('#join-name', i ? ' Максим  К ' : 'максим к');
+          await p.fill('#join-code', race);
+          await p.click('[onclick="joinRoom()"]');
+        }),
+      );
+      await a.getByText('2 / 16').waitFor();
+      await Promise.all([b, c].map((p) => p.waitForSelector('#screen-lobby.active,#toast.error')));
+      const players = await Promise.all([b, c].map((p) => p.evaluate(() => !!room)));
+      assert.equal(players.filter(Boolean).length, 1);
+      const guest = players[0] ? b : c;
+      await guest.click('#exit-lobby');
+      await a.getByText('1 / 16').waitFor();
+      await a.click('#exit-lobby');
+      await a.waitForSelector('#host-name');
+      await empty(race);
+      await Promise.all(
+        [b, c].map(async (p) => {
+          await p.reload();
+          await p.getByText('Связь установлена').waitFor();
+        }),
+      );
+      await a.getByText('Связь установлена').waitFor();
+      console.log('Lobby leave, server disconnect cleanup and concurrent name reservation OK');
+    }
     const all = (fn) => Promise.all(pages.map(fn));
     await a.getByText('Редактор колод', { exact: true }).first().click();
     await a.click('#copy');
     await a.fill('#deck-name', 'Тест');
+    await a.selectOption('#categories', { label: 'Спецдействие' });
+    for (let i = 3; i < 6; i++) await a.locator('[aria-label="Вес"]').nth(i).fill('0');
     await a.click('#add-category');
     await a.fill('#cat-name', 'Питомец');
     await a.click('#add-card');
@@ -117,6 +173,11 @@ async function main() {
     await b.goto(invite);
     assert.equal(await b.inputValue('#join-code'), code);
     console.log('Four character code and decoded QR invitation OK');
+    await b.fill('#join-name', '  аНя ');
+    await b.click('[onclick="joinRoom()"]');
+    await b.waitForSelector('#toast.error');
+    assert.equal(await b.evaluate(() => !!room), false);
+    console.log('Duplicate name denied');
     await Promise.all(
       [b, c].map(async (p, i) => {
         await p.fill('#join-name', i ? 'Вера' : 'Борис');
@@ -125,6 +186,28 @@ async function main() {
       }),
     );
     await a.getByText('3 / 16').waitFor();
+    const playQueue = async (round, useActions) => {
+      const ids = await all((p) => p.evaluate(() => fm.uid));
+      const queue = await a.evaluate((r) => room.queues['r' + r], round);
+      const n = Object.keys(queue).length - 1;
+      for (let i = 0; i < n; i++) {
+        const entry = queue['t' + i];
+        const p = pages[ids.indexOf(entry.uid)];
+        await p.waitForFunction(
+          (i) => currentTurn(room)?.index === i && !tableState(room).pending.length,
+          i,
+        );
+        if (entry.must !== 'free') await p.click('#reveal');
+        else if (useActions) {
+          const type = await p.evaluate(() => actionInfo(specials.a0).type);
+          console.log('Play', type);
+          if (type !== 'steal') await p.selectOption('.power select', type === 'shuffle' ? 'c0' : 'c5');
+          await p.click('[data-action]');
+        } else if (!round || i > 0) await p.click('#pass');
+        else await p.click('#reveal');
+      }
+      await a.waitForSelector('#advance');
+    };
     if (process.env.FULL_ROOM) {
       await Promise.all(
         pages.slice(3, 16).map(async (p, i) => {
@@ -142,11 +225,11 @@ async function main() {
       assert.equal(await last.evaluate(() => !!room), false);
       await a.fill('#seats', '15');
       await a.click('#btn-start-game');
-      await all((p) => p.waitForSelector('#reveal'));
+      await all((p) => p.waitForSelector('.avatar'));
       const cards = await all((p) => p.evaluate(() => hand));
-      for (let i = 0; i < cards[0].length; i++) assert.equal(new Set(cards.map((h) => h[i])).size, 16);
-      await all((p) => p.click('#reveal'));
-      await a.waitForFunction(() => Object.keys(room.open.r0).length === 16);
+      for (let i = 0; i < cards[0].length; i++)
+        assert.equal(new Set(cards.map((h) => h[i])).size, i === 2 ? 2 : 16);
+      await playQueue(0, false);
       await a.click('#advance');
       const ids = await all((p) => p.evaluate(() => fm.uid));
       await all((p, i) => p.click('[data-vote="' + ids[i === 0 ? 1 : 0] + '"]'));
@@ -161,9 +244,10 @@ async function main() {
     }
     await a.fill('#seats', '1');
     await a.click('#btn-start-game');
-    await all((p) => p.waitForSelector('#reveal'));
+    await all((p) => p.waitForSelector('.avatar'));
     const hands = await all((p) => p.evaluate(() => hand));
-    for (let i = 0; i < hands[0].length; i++) assert.equal(new Set(hands.map((h) => h[i])).size, 3);
+    for (let i = 0; i < hands[0].length; i++)
+      assert.equal(new Set(hands.map((h) => h[i])).size, i === 2 ? 2 : 3);
     console.log('Three hands dealt');
     const [aid, bid, cid] = await all((p) => p.evaluate(() => fm.uid));
     const slot = await b.evaluate(async () =>
@@ -194,11 +278,23 @@ async function main() {
     await denied(c, 'board/open/r0/' + cid, 'Подмена');
     await denied(b, 'board/votes/r0/' + bid, cid);
     await denied(a, 'board/played/a0/' + aid, 'Подмена');
-    await a.click('[data-action]');
-    await c.waitForFunction(() => !!room.played?.a0);
-    await denied(a, 'board/played/a0/' + aid, 'Повтор');
-    await all((p) => p.click('#reveal'));
-    await a.waitForFunction(() => Object.keys(room.open?.r0 || {}).length === 3);
+    await denied(b, 'board/moves/r0/t0', { key: 'c0', text: hands[1][0] });
+    await denied(a, 'board/moves/r0/t0', { key: 'pass' });
+    await denied(a, 'board/step', 1);
+    assert.equal(await b.locator('#reveal').count(), 0);
+    const hidden = await a.locator('.avatar').first().innerHTML();
+    await playQueue(0, true);
+    const ids = [aid, bid, cid];
+    const rows = await a.evaluate(() => tableState(room).rows);
+    assert.equal(Object.values(rows).flatMap((r) => r.c4 || []).length, 3 - 1);
+    for (const [i, id] of ids.entries()) {
+      assert.notEqual(rows[id].c0[0], hands[i][0]);
+      assert.equal(rows[id].c5[0], hands[i][5]);
+    }
+    assert.notEqual(await a.locator('.avatar').first().innerHTML(), hidden);
+    assert.equal(await b.locator('#chat,#clock').count(), 0);
+    if (process.env.SHOT)
+      await b.locator('.dossier').first().screenshot({ path: '/private/tmp/bunker-card.png' });
     await b.reload();
     await b.click('#resume');
     await b.waitForFunction(() => !!hand);
@@ -214,13 +310,7 @@ async function main() {
     await c.click('[data-vote="' + aid + '"]');
     await a.click('#advance');
     await all((p) => p.waitForFunction(() => room.step === 2));
-    await a.fill('#message', 'Воду нашли!');
-    await a.press('#message', 'Enter');
-    await c.getByText('Аня · Воду нашли!').waitFor();
-    await all(async (p) => {
-      if (p !== c) await p.click('#reveal');
-    });
-    await a.waitForFunction(() => Object.keys(room.open?.r1 || {}).length === 2);
+    await playQueue(1, false);
     await a.click('#advance');
     await a.click('[data-vote="' + bid + '"]');
     await b.click('[data-vote="' + aid + '"]');
