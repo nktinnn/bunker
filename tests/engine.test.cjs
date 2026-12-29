@@ -87,3 +87,66 @@ test('facilities and threats change survival and mission resources', () => {
   settings.threats = ['Сбой [Связь]'];
   assert.equal(assess(settings, crew, scenarios[0]).completed, false);
 });
+const { scheduleFor, dayQueue } = require('../docs/js/game-engine');
+test('round schedule and capacities cover every room size', () => {
+  for (let n = 3; n <= 16; n++) {
+    const seats = n === 3 ? 2 : Math.floor(n / 2);
+    assert.equal(
+      scheduleFor(n, seats).join(''),
+      [
+        '00001',
+        '00011',
+        '00111',
+        '00111',
+        '01111',
+        '01111',
+        '01112',
+        '01112',
+        '01122',
+        '01122',
+        '01222',
+        '01222',
+        '02222',
+        '02222',
+      ][n - 3],
+    );
+    for (let s = 1; s < n; s++) {
+      const plan = scheduleFor(n, s);
+      assert.equal(plan[0], 0);
+      assert.equal(
+        plan.reduce((a, b) => a + b),
+        n === 3 ? 1 : n - s,
+      );
+      assert.ok(plan.every((x) => x <= 2));
+    }
+  }
+});
+test('sector door contents are separate from the public board; required laps are split', () => {
+  const { vault, settings } = distributeCards(require('../docs/data/cards/sector-13.json'), 3, 1);
+  assert.equal(settings.seats, 2);
+  assert.equal(settings.threats, undefined);
+  assert.equal(JSON.parse(vault.outside).threats.length, 2);
+  assert.equal(JSON.parse(vault.d0).facilities.length, 1);
+  const ids = ['a', 'b', 'c'];
+  assert.equal(dayQueue(ids, settings, 0).last, 't2');
+  assert.equal(dayQueue(ids, settings, 1).last, 't5');
+  assert.equal(dayQueue(ids, settings, 2).t0.must, 'free');
+});
+test('runoff restricts targets, resolves repeated ties and separates camps', () => {
+  const room = {
+    players: { a: 'A', b: 'B', c: 'C', d: 'D' },
+    host: 'a',
+    step: 8,
+    settings: { schedule: scheduleFor(4, 2), seats: 2, mode: 'camps' },
+    draws: { r3: 101 },
+    votes: { r3: { a: 'b', b: 'a', c: 'a', d: 'b' } },
+  };
+  assert.deepEqual(standings(room).candidates, ['a', 'b']);
+  room.votes.r4 = { ...room.votes.r3 };
+  room.step = 10;
+  assert.deepEqual(standings(room).alive, ['a', 'c', 'd']);
+  assert.equal(standings(room).day, 4);
+  assert.equal(standings(room).eligible.length, 4);
+  room.settings.mode = 'classic';
+  assert.equal(standings(room).eligible.length, 3);
+});

@@ -6,10 +6,11 @@ let decks = [],
   dirty;
 const storageKey = 'bunker.decks.v1';
 
+const builtins = ['cards', 'archive', 'sector-13'];
 async function loadDecks() {
   decks = await Promise.all(
-    ['cards', 'archive'].map(async (file) =>
-      validateDeck(await (await fetch('./data/cards/' + file + '.json?v=2')).json()),
+    builtins.map(async (file) =>
+      validateDeck(await (await fetch('./data/cards/' + file + '.json?v=4')).json()),
     ),
   );
   try {
@@ -36,9 +37,9 @@ function edit(index, source = decks[index]) {
   draft = structuredClone(source);
   dirty = index < 0;
   options($('library'), decks, index);
-  $('delete').disabled = index < 2;
+  $('delete').disabled = index < builtins.length;
   $('deck-name').value = draft.name;
-  $('save').textContent = index >= 0 && index < 2 ? 'Сохранить как копию' : 'Сохранить';
+  $('save').textContent = index >= 0 && index < builtins.length ? 'Сохранить как копию' : 'Сохранить';
   category(0);
 }
 
@@ -117,7 +118,7 @@ function category(index) {
 }
 
 function persist(next, index) {
-  localStorage.setItem(storageKey, JSON.stringify(next.slice(2)));
+  localStorage.setItem(storageKey, JSON.stringify(next.slice(builtins.length)));
   decks = next;
   options($('deck'), decks, index);
   edit(index);
@@ -145,14 +146,14 @@ $('add-category').onclick = () => {
 $('save').onclick = () =>
   run(() => {
     const next = decks.slice(),
-      index = current < 2 ? decks.length : current;
+      index = current < builtins.length ? decks.length : current;
     next[index] = validateDeck(draft);
     persist(next, index);
     showToast('Колода сохранена');
   });
 $('delete').onclick = () =>
   run(() => {
-    if (current >= 2 && confirm('Удалить колоду?'))
+    if (current >= builtins.length && confirm('Удалить колоду?'))
       persist(
         decks.filter((_, i) => i !== current),
         0,

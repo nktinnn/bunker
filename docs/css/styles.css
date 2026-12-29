@@ -753,3 +753,7 @@ body::before {display:none}
  .environment.threat {grid-column:1/-1}
  .pick button {width:100%}
 }
+
+#mode-info, #schedule, #mandatory-info { grid-column: 1 / -1; margin: 0; line-height: 1.5; }
+#schedule { color: #fadc75; font-weight: 700; }
+.turns [data-door] { width: auto; flex: 1 1 100px; min-height: 64px; }

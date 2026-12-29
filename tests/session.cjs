@@ -189,24 +189,34 @@ async function main() {
     await a.getByText('3 / 16').waitFor();
     const playQueue = async (round, useActions) => {
       const ids = await all((p) => p.evaluate(() => fm.uid));
+      await a.waitForFunction((r) => room.step === r * 2, round);
       const queue = await a.evaluate((r) => room.queues['r' + r], round);
+      const leader = pages[ids.indexOf(queue.t0.uid)];
+      await leader.locator('[data-door]').first().click();
+      await a.waitForFunction((r) => !!room.picks?.['r' + r], round);
       const n = Object.keys(queue).length - 1;
       for (let i = 0; i < n; i++) {
-        const entry = queue['t' + i];
-        const p = pages[ids.indexOf(entry.uid)];
+        const entry = queue['t' + i],
+          p = pages[ids.indexOf(entry.uid)];
         await p.waitForFunction(
-          (i) => currentTurn(room)?.index === i && !tableState(room).pending.length,
-          i,
+          ([r, i]) =>
+            room.step === r * 2 && currentTurn(room)?.index === i && !tableState(room).pending.length,
+          [round, i],
         );
-        if (entry.must !== 'free') await p.click('#reveal');
-        else if (useActions) {
+        await p.click(entry.must !== 'free' || i === 0 ? '#reveal' : '#pass');
+      }
+      if (useActions)
+        for (const p of pages) {
           const type = await p.evaluate(() => actionInfo(specials.a0).type);
-          console.log('Play', type);
           if (type !== 'steal') await p.selectOption('.power select', type === 'shuffle' ? 'c0' : 'c5');
           await p.click('[data-action]');
-        } else if (!round || i > 0) await p.click('#pass');
-        else await p.click('#reveal');
-      }
+          await all((q) =>
+            q.waitForFunction(
+              (id) => !!room.events?.[id] && !tableState(room).pending.length,
+              ids[pages.indexOf(p)],
+            ),
+          );
+        }
       await a.waitForSelector('#advance');
     };
     if (process.env.FULL_ROOM) {
@@ -224,26 +234,43 @@ async function main() {
       await last.click('[onclick="joinRoom()"]');
       await last.waitForSelector('#toast.error');
       assert.equal(await last.evaluate(() => !!room), false);
-      await a.fill('#seats', '15');
+      assert.equal(await a.inputValue('#seats'), '8');
       await a.click('#btn-start-game');
       await all((p) => p.waitForSelector('.avatar'));
       const cards = await all((p) => p.evaluate(() => hand));
       for (let i = 0; i < cards[0].length; i++)
         assert.equal(new Set(cards.map((h) => h[i])).size, i === 2 ? 2 : 16);
+      const ids = await all((p) => p.evaluate(() => fm.uid));
       await playQueue(0, false);
       await a.click('#advance');
-      const ids = await all((p) => p.evaluate(() => fm.uid));
-      await all((p, i) => p.click('[data-vote="' + ids[i === 0 ? 1 : 0] + '"]'));
-      await a.click('#advance');
+      for (let day = 1; day <= 4; day++) {
+        await playQueue(day * 2 - 1, false);
+        await a.click('#advance');
+        for (let k = 0; k < 2; k++) {
+          const out = (day - 1) * 2 + k;
+          await all((p) => p.waitForFunction((step) => room.step === step, 3 + out * 2));
+          if (out === 1) {
+            await a.click('[data-action]');
+            await all((p) =>
+              p.waitForFunction(() => !!room.events?.[room.host] && !tableState(room).pending.length),
+            );
+          }
+          await all((p, i) => p.click('[data-vote="' + ids[i === out ? out + 1 : out] + '"]'));
+          await a.click('#advance');
+        }
+        console.log('Double vote OK', day + 1);
+      }
       await all((p) => p.waitForSelector('#outcome article'));
       const endings = await all((p) => p.textContent('#outcome'));
       assert.equal(new Set(endings).size, 1);
       assert.equal(await a.locator('#outcome article').count(), 10);
-      for (const p of pages) assert.equal(await p.locator('#final-winners b').count(), 15);
-      console.log('16 clients, full room rejection, unique hands, reveal, host ejected, 15 winners OK');
+      for (const p of pages) assert.equal(await p.locator('#final-winners b').count(), 8);
+      console.log(
+        '16 clients, full room rejection, unique hands, reveal, host ejected, exiled action and vote, 8 winners OK',
+      );
       return;
     }
-    await a.fill('#seats', '1');
+    assert.ok(await a.isDisabled('#seats'));
     await a.click('#btn-start-game');
     await all((p) => p.waitForSelector('.avatar'));
     const hands = await all((p) => p.evaluate(() => hand));
@@ -284,7 +311,13 @@ async function main() {
     await denied(a, 'board/step', 1);
     assert.equal(await b.locator('#reveal').count(), 0);
     const hidden = await a.locator('.avatar').first().innerHTML();
+    await denied(b, 'vault/d0');
+    await denied(b, 'vault/outside');
+    await denied(b, 'board/events/' + bid + '/a0', { text: 'Подмена', step: 0, target: 'c1', at: 1 });
     await playQueue(0, true);
+    await denied(b, 'vault/d1');
+    await a.click('#advance');
+    await playQueue(1, false);
     const ids = [aid, bid, cid];
     const rows = await a.evaluate(() => tableState(room).rows);
     assert.equal(Object.values(rows).flatMap((r) => r.c4 || []).length, 3 - 1);
@@ -301,12 +334,16 @@ async function main() {
     await b.waitForFunction(() => !!hand);
     assert.deepEqual(await b.evaluate(() => hand), hands[1]);
     console.log('Reveals and reconnect OK');
+    for (let i = 2; i <= 4; i++) {
+      await a.click('#advance');
+      await playQueue(i, false);
+    }
     await a.click('#advance');
     await all((p) => p.waitForSelector('[data-vote]'));
-    await denied(a, 'board/votes/r0/' + bid, cid);
-    await a.click('[data-vote="' + cid + '"]');
-    await a.waitForFunction(() => !!room.votes?.r0?.[fm.uid]);
-    await denied(a, 'board/votes/r0/' + aid, bid);
+    await denied(a, 'board/votes/r4/' + bid, cid);
+    await a.click('[data-vote="' + bid + '"]');
+    await a.waitForFunction(() => !!room.votes?.r4?.[fm.uid]);
+    await denied(a, 'board/votes/r4/' + aid, cid);
     await b.click('[data-vote="' + aid + '"]');
     await c.click('[data-vote="' + aid + '"]');
     await a.waitForSelector('#advance:enabled');
@@ -316,7 +353,7 @@ async function main() {
       });
       const blocked = await a.evaluate(async (uid) => {
         try {
-          await fm.board.update({ ['votes/r0/' + uid]: null, 'revisions/r0': 1 });
+          await fm.board.update({ ['votes/r4/' + uid]: null, 'revisions/r4': 1 });
           return false;
         } catch (e) {
           return e.code === 'PERMISSION_DENIED';
@@ -342,28 +379,11 @@ async function main() {
         }
       });
       assert.ok(stale, 'Cannot finalize a stale ballot');
-      await a.waitForFunction(() => room.step === 1);
+      await a.waitForFunction(() => room.step === 9);
     }
     await a.click('#advance');
-    await all((p) => p.waitForFunction(() => room.step === 2));
-    assert.deepEqual(await a.evaluate(() => standings(room).alive.sort()), [aid, bid].sort());
-    if (!process.env.GAME_URL)
-      assert.ok(
-        await b.evaluate(async () => {
-          try {
-            await fm.withdrawVote(0);
-            return false;
-          } catch (e) {
-            return e.message.includes('уже закрыто');
-          }
-        }),
-      );
-    console.log('Vote withdrawal, reload, new choice and tally OK');
-    await playQueue(1, false);
-    await a.click('#advance');
-    await a.click('[data-vote="' + bid + '"]');
-    await b.click('[data-vote="' + aid + '"]');
-    await c.click('[data-vote="' + bid + '"]');
+    await all((p) => p.waitForFunction(() => room.step === 11 && standings(room).runoff.length === 3));
+    await all((p, i) => p.click('[data-vote="' + ids[(i + 1) % 3] + '"]'));
     await a.click('#advance');
     await all((p) => p.waitForSelector('#outcome article'));
     const endings = await all((p) => p.textContent('#outcome'));
@@ -371,7 +391,9 @@ async function main() {
     assert.equal(await a.locator('#outcome article').count(), 10);
     for (const p of pages) {
       const text = await p.innerText('#final-winners');
-      assert.ok(text.includes('Аня') && !text.includes('Борис') && !text.includes('Вера'));
+      assert.equal(await p.locator('#final-winners b').count(), 2);
+      assert.ok(await p.evaluate(() => standings(room).history.at(-1).lot));
+      assert.ok(endings[0].includes('Снаружи'));
       assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
     console.log('Voting and all ten outcomes identical on three clients');

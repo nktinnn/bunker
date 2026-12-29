@@ -120,9 +120,10 @@ class FirebaseManager {
   async start(deal, room) {
     await this.base.update({
       pool: deal.pool,
+      vault: deal.vault,
       'board/settings': deal.settings,
       'board/step': 0,
-      'board/queues/r0': makeQueue(playerOrder(room), deal.settings.required),
+      'board/queues/r0': dayQueue(playerOrder(room), deal.settings, 0),
     });
   }
   // RTDB emits speculative local snapshots before it accepts a write. Never
@@ -138,7 +139,49 @@ class FirebaseManager {
     }
   }
 
+  explore(round, door) {
+    return this.updateBallot({ ['picks/' + round]: door, ['discovered/' + door]: round });
+  }
+  play(step, key, text, target) {
+    return this.updateBallot({
+      ['events/' + this.uid + '/' + key]: {
+        step,
+        text,
+        target,
+        at: firebase.database.ServerValue.TIMESTAMP,
+      },
+    });
+  }
   async advance(room) {
+    if (room.settings.schedule) {
+      const current = standings(room),
+        voting = room.step % 2 === 1;
+      const key = 'r' + Math.floor(room.step / 2);
+      const update = { step: room.step + 1 };
+      if (tableState(room).pending.length) throw Error('Дождитесь открытия карт');
+      if (voting) {
+        const votes = room.votes?.[key] || {};
+        if (!current.eligible.every((id) => current.candidates.includes(votes[id]) && votes[id] !== id))
+          throw Error('Дождитесь всех голосов');
+        if (room.revisions?.[key]) update['confirmed/' + key] = room.revisions[key];
+        update['draws/' + key] = firebase.database.ServerValue.TIMESTAMP;
+      } else if (!room.settings.schedule[current.day]) update.step++;
+      const next = standings({ ...room, step: update.step });
+      if (next.alive.length <= room.settings.seats)
+        update.ended = firebase.database.ServerValue.TIMESTAMP;
+      else if (voting && next.day === current.day) update.step++;
+      const id = 'r' + Math.floor(update.step / 2);
+      if (update.step % 2)
+        update['ballots/' + id] = Object.fromEntries(next.candidates.map((uid) => [uid, true]));
+      else if (!update.ended) update['queues/' + id] = dayQueue(next.alive, room.settings, next.day);
+      try {
+        return await this.updateBallot(update);
+      } catch (e) {
+        if (voting && e.code === 'PERMISSION_DENIED')
+          throw Error('Голосование изменилось. Проверьте голоса и повторите подсчёт.');
+        throw e;
+      }
+    }
     const step = room.step + 1,
       update = { step };
     if (step % 2 === 0) {

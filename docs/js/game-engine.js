@@ -81,7 +81,15 @@ function draw(cat, count) {
   return result;
 }
 
-function distributeCards(deck, count, seats) {
+function scheduleFor(count, seats) {
+  const exits = count === 3 ? 1 : count - seats;
+  const rounds = Math.max(5, 1 + Math.ceil(exits / 2));
+  const plan = Array(rounds).fill(0);
+  for (let i = 0; i < exits; i++) plan[rounds - 1 - (i % (rounds - 1))]++;
+  return plan;
+}
+
+function distributeCards(deck, count, seats, mode = 'camps') {
   if (
     !Number.isInteger(count) ||
     count < 3 ||
@@ -91,11 +99,13 @@ function distributeCards(deck, count, seats) {
     seats >= count
   )
     throw Error('Нужно 3–16 игроков и хотя бы одно место за пределами убежища');
+  if (count === 3) seats = 2;
+  const schedule = scheduleFor(count, seats);
+  const doors = Array.from(schedule, () => ({ facilities: [], threats: [] }));
+  const outside = { threats: [] };
   const pool = {},
     labels = [],
     required = [],
-    facilities = [],
-    threats = [],
     actions = {},
     disasters = [],
     bunkers = [];
@@ -126,8 +136,10 @@ function distributeCards(deck, count, seats) {
       pool['c' + labels.length] = draw(cat, count);
       labels.push(cat.name);
     } else if (['threat', 'facility'].includes(cat.kind)) {
-      const cards = draw(cat, Math.min(cat.kind === 'threat' ? 1 : 2, uniqueCards(cat).length || 1));
-      (cat.kind === 'threat' ? threats : facilities).push(...cards);
+      const threat = cat.kind === 'threat';
+      const cards = draw(cat, doors.length + (threat && mode === 'camps' ? 2 : 0));
+      doors.forEach((door, i) => door[threat ? 'threats' : 'facilities'].push(cards[i]));
+      if (threat) outside.threats.push(...cards.slice(doors.length));
     } else {
       const chosen = draw(cat, 1)[0];
 
@@ -138,12 +150,17 @@ function distributeCards(deck, count, seats) {
   if (!labels.length) throw Error('Включите хотя бы одну характеристику');
   return {
     pool,
+    vault: {
+      ...Object.fromEntries(doors.map((d, i) => ['d' + i, JSON.stringify(d)])),
+      outside: JSON.stringify(outside),
+    },
     settings: {
       labels,
       actions,
       required,
-      facilities,
-      threats,
+      schedule,
+      mode,
+      research: !!(doors[0].facilities.length || doors[0].threats.length),
       disasters,
       bunkers,
       count,
@@ -161,19 +178,55 @@ function voters(alive, history) {
 
 // Replay ballots so the host cannot supply arbitrary winners.
 function standings(room) {
-  let alive = playerOrder(room);
+  const ids = playerOrder(room);
+  const { schedule, mode, seats } = room.settings;
+  let alive = ids,
+    day = 0,
+    done = 0,
+    runoff = null;
   const history = [];
+  const eligible = () => (mode === 'camps' ? ids : schedule ? alive : voters(alive, history));
+  // A step pair is one queue/ballot slot. Extra ballots have no queue.
   for (let i = 0; i < Math.floor(room.step / 2); i++) {
-    const eligible = voters(alive, history);
+    if (schedule && !schedule[day]) {
+      day++;
+      continue;
+    }
+    const electors = eligible(),
+      candidates = runoff || alive;
     const votes = Object.entries(room.votes?.['r' + i] || {}).filter(
-      ([id, target]) => eligible.includes(id) && alive.includes(target) && id !== target,
+      ([id, target]) => electors.includes(id) && candidates.includes(target) && id !== target,
     );
-    const result = resolveVotes(votes.length === eligible.length ? Object.fromEntries(votes) : {});
-    history.push(result);
-    alive = alive.filter((id) => id !== result.ejected);
-    if (alive.length <= room.settings.seats) break;
+    const result = resolveVotes(votes.length === electors.length ? Object.fromEntries(votes) : {});
+    history.push({ ...result, index: i, day, repeat: !!runoff });
+    const entry = history.at(-1);
+    if (schedule && votes.length !== electors.length) continue;
+    if (schedule && result.tie) {
+      const top = alive.filter((id) => result.counts[id] === Math.max(...Object.values(result.counts)));
+      if (!runoff) {
+        runoff = top;
+        continue;
+      }
+      // The first tied ballot's server timestamp fixes the lot across reconnects.
+      entry.lot = true;
+      entry.ejected = top[room.draws['r' + (i - 1)] % top.length];
+    }
+    runoff = null;
+    alive = alive.filter((id) => id !== entry.ejected);
+    done++;
+    if (!schedule || done === schedule[day]) {
+      day++;
+      done = 0;
+    }
+    if (alive.length <= seats) break;
   }
-  return { alive, history };
+  return { alive, history, day, done, runoff, eligible: eligible(), candidates: runoff || alive };
+}
+
+function dayQueue(alive, settings, day) {
+  const required = settings.required || [];
+  const lap = day === 0 ? required.slice(0, 1) : day === 1 ? required.slice(1) : [];
+  return makeQueue(alive, lap, day, !lap.length);
 }
 
 function playerOrder(room) {
@@ -186,12 +239,12 @@ function playerOrder(room) {
 }
 
 // Each entry depends on the previous immutable move. The first round has mandatory laps.
-function makeQueue(alive, required = [], round = 0) {
+function makeQueue(alive, required = [], round = 0, free = true) {
   const offset = round % alive.length;
   const ids = alive.slice(offset).concat(alive.slice(0, offset));
   const queue = { last: 'start' };
   let i = 0;
-  for (const must of [...required, 'free'])
+  for (const must of free ? [...required, 'free'] : required)
     for (const uid of ids) {
       const id = 't' + i++;
       queue[id] = { uid, must, prev: queue.last };
@@ -255,16 +308,26 @@ function tableState(room) {
   }
   const force = (id, cat) => {
     forced[id].add(cat);
-    if (!rows[id][cat] && room.shown?.[id]?.[cat]) rows[id][cat] = [room.shown[id][cat]];
+    const value = room.shown?.[id]?.[cat] ?? room.crew?.[id]?.[cat];
+    if (!rows[id][cat] && value) rows[id][cat] = [value];
   };
+  const events = ids
+    .flatMap((id) =>
+      Object.entries(room.events?.[id] || {}).map(([key, event]) => ({ id, key, ...event })),
+    )
+    .sort((a, b) => a.step - b.step || a.at - b.at || (a.id + a.key < b.id + b.key ? -1 : 1));
   let alive = ids;
   const { history } = standings(room);
   for (let r = 0; r <= Math.floor(room.step / 2); r++) {
     const round = 'r' + r;
-    for (let i = 0; room.moves?.[round]?.['t' + i]; i++) {
-      const move = room.moves[round]['t' + i];
-      const id = room.queues[round]['t' + i].uid;
-      if (!alive.includes(id) || move.key === 'pass') continue;
+    const moves = [];
+    for (let i = 0; room.moves?.[round]?.['t' + i]; i++)
+      moves.push({ ...room.moves[round]['t' + i], id: room.queues[round]['t' + i].uid });
+    const participants = room.settings.mode === 'camps' ? ids : alive;
+    moves.push(...events.filter((e) => Math.floor(e.step / 2) === r));
+    for (const [i, move] of moves.entries()) {
+      const id = move.id;
+      if (!participants.includes(id) || move.key === 'pass') continue;
       if (move.key.startsWith('c')) {
         rows[id][move.key] ??= [move.text];
         continue;
@@ -278,22 +341,23 @@ function tableState(room) {
       const actor = room.players[id] + ' · ' + title + ' · ';
       if (type === 'steal') {
         const victim = move.target;
-        if (!alive.includes(victim) || victim === id) continue;
+        if (!participants.includes(victim) || victim === id) continue;
         force(id, cat);
         force(victim, cat);
         if (rows[id][cat] && rows[victim][cat]?.length) rows[id][cat].push(rows[victim][cat].pop());
         log.push(actor + 'кража багажа у ' + room.players[victim]);
       } else {
-        alive.forEach((uid) => force(uid, cat));
+        participants.forEach((uid) => force(uid, cat));
         if (type === 'shuffle') {
-          const src = shuffleRow(alive, round + ':' + i + ':' + id);
+          const src = shuffleRow(participants, round + ':' + (move.at ?? i) + ':' + id);
           const old = src.map((uid) => rows[uid][cat]);
-          alive.forEach((uid, j) => (rows[uid][cat] = old[j]));
+          participants.forEach((uid, j) => (rows[uid][cat] = old[j]));
         }
         log.push(actor + (type === 'shuffle' ? 'перемешано' : 'открыто') + ' · ' + label);
       }
     }
-    if (history[r]?.ejected) alive = alive.filter((id) => id !== history[r].ejected);
+    const out = history.find((entry) => entry.index === r)?.ejected;
+    if (out) alive = alive.filter((id) => id !== out);
   }
   // Wait for each affected owner to publish the original value before the next move.
   const pending = ids.flatMap((id) =>
@@ -304,6 +368,8 @@ function tableState(room) {
 
 if (typeof module !== 'undefined')
   module.exports = {
+    scheduleFor,
+    dayQueue,
     distributeCards,
     standings,
     draw,

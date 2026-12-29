@@ -119,7 +119,32 @@ function drawInvite() {
   canvas.dataset.code = code;
 }
 
+function preview() {
+  const n = room.count,
+    seats = $('seats').valueAsNumber;
+  $('mode-info').textContent =
+    $('mode').value === 'camps'
+      ? 'Изгнанные остаются в игре. Голосуйте и применяйте спецдействия, чтобы собрать свой лагерь. Снаружи нужно пережить две угрозы без бонусов бункера. Оставайтесь на связи до финала.'
+      : 'Изгнанные наблюдают до конца игры. Голосуют и применяют спецдействия только оставшиеся. Ведущий сохраняет управление.';
+  $('schedule').textContent =
+    n < 3
+      ? ''
+      : !$('seats').checkValidity() || !seats
+        ? 'Проверьте число мест'
+        : 'Изгнания по раундам · ' + scheduleFor(n, seats).join(' → ');
+}
 function lobby() {
+  const seats = $('seats');
+  seats.max = Math.max(2, room.count - 1);
+  seats.disabled = room.count <= 3;
+  if (room.count <= 3 || !seats.dataset.custom)
+    seats.value = room.count <= 3 ? 2 : Math.floor(room.count / 2);
+  seats.oninput = () => {
+    seats.dataset.custom = '1';
+    preview();
+  };
+  $('mode').onchange = preview;
+  preview();
   if (host()) drawInvite();
   $('lobby-code-section').style.display = host() ? 'block' : 'none';
   $('lobby-code').textContent = code;
@@ -163,12 +188,43 @@ function lobby() {
 
 function startGame() {
   run(async () => {
-    const deal = distributeCards(selected(), room.count, $('seats').valueAsNumber);
+    const deal = distributeCards(selected(), room.count, $('seats').valueAsNumber, $('mode').value);
     await fm.start(deal, room);
   });
 }
 
+const discoveries = new Map();
+function environment() {
+  const keys = Object.keys(room.discovered || {});
+  if (room.ended && room.settings.mode === 'camps') keys.push('outside');
+  for (const key of keys) {
+    if (discoveries.has(key)) continue;
+    discoveries.set(key, null);
+    run(async () => {
+      try {
+        const data = await fm.base.child('vault/' + key).get();
+        discoveries.set(key, JSON.parse(data.val()));
+        render(room);
+      } catch (e) {
+        discoveries.delete(key);
+        throw e;
+      }
+    });
+  }
+  const doors = keys
+    .filter((k) => k !== 'outside')
+    .map((k) => discoveries.get(k))
+    .filter(Boolean);
+  const threats = doors.flatMap((d) => d.threats);
+  return {
+    ...room.settings,
+    loading: keys.some((k) => !discoveries.get(k)),
+    facilities: doors.flatMap((d) => d.facilities),
+    threats: room.ended && threats.length ? [threats[room.ended % threats.length]] : threats,
+  };
+}
 function render(value) {
+  const previousRoom = room;
   room = value;
 
   if (room.step == null) {
@@ -177,7 +233,10 @@ function render(value) {
     return;
   }
 
-  const { alive, history } = standings(room);
+  const { alive, history, day, eligible, candidates, runoff, done } = standings(room);
+  const { schedule, mode } = room.settings;
+  const dual = mode === 'camps';
+  const world = schedule ? environment() : room.settings;
   const { seats, labels } = room.settings;
   const actions = room.settings.seconds ? {} : room.settings.actions || {};
   const round = Math.floor(room.step / 2);
@@ -186,11 +245,17 @@ function render(value) {
   const name = (id) => escapeHTML(room.players[id]) + (id === fm.uid ? ' (вы)' : '');
   const log = history
     .map(
-      ({ ejected, counts }, i) =>
+      ({ ejected, counts, day, repeat, lot }) =>
         '<p>Раунд ' +
-        (i + 1) +
+        (day + 1) +
+        (repeat ? ' · переголосование' : '') +
+        (lot ? ' · жребий' : '') +
         ' · ' +
-        (ejected ? 'Исключён — ' + name(ejected) : 'Ничья, все остаются') +
+        (ejected
+          ? 'Исключён — ' + name(ejected)
+          : schedule
+            ? 'Ничья, повторное голосование'
+            : 'Ничья, все остаются') +
         ' · ' +
         Object.entries(counts)
           .map(([id, n]) => name(id) + ' × ' + n)
@@ -202,13 +267,16 @@ function render(value) {
     showScreen('screen-final');
     $('final-winners').innerHTML = alive.map((id) => '<b>' + name(id) + '</b>').join('');
     $('final-stats').innerHTML = log;
-    run(() => finishCrew(alive));
+    if (world.loading) $('outcome').textContent = 'Открываем угрозы…';
+    else run(() => finishCrew(alive, world));
     return;
   }
   showScreen('screen-game');
-  $('status-round').textContent = 'Раунд ' + (round + 1);
+  $('status-round').textContent = 'Раунд ' + (day + 1) + (schedule ? ' / ' + schedule.length : '');
   $('status-phase').textContent = voting
-    ? 'Голосование'
+    ? runoff
+      ? 'Переголосование'
+      : 'Голосование'
     : currentTurn(room)
       ? 'Раскрытие'
       : 'Обсуждение';
@@ -236,13 +304,27 @@ function render(value) {
   }
   const key = 'r' + round;
   const votes = room.votes?.[key] || {};
-  const eligible = voters(alive, history);
-  const voted = eligible.filter((id) => alive.includes(votes[id])).length;
+
+  const voted = eligible.filter((id) => candidates.includes(votes[id])).length;
   if (host() && !voting && room.settings.seconds && !room.queues?.[key]) {
     run(() => fm.board.child('queues/' + key).set(makeQueue(alive, [], round)));
     return;
   }
   const state = tableState(room);
+  // Keep buttons under the pointer while votes arrive from other clients.
+  if (
+    voting &&
+    $('vote-count') &&
+    previousRoom !== room &&
+    previousRoom?.step === room.step &&
+    previousRoom.votes?.[key]?.[fm.uid] === votes[fm.uid] &&
+    JSON.stringify(previousRoom.events) === JSON.stringify(room.events) &&
+    JSON.stringify(previousRoom.shown) === JSON.stringify(room.shown)
+  ) {
+    $('vote-count').textContent = 'Голосов ' + voted + ' / ' + eligible.length;
+    if (host()) $('advance').disabled = !!state.pending.length || voted < eligible.length;
+    return;
+  }
   const turn = currentTurn(room);
   const mine = state.pending.filter((p) => p.id === fm.uid);
   if (mine.length && !publishing) {
@@ -255,7 +337,7 @@ function render(value) {
       } finally {
         publishing = false;
       }
-      if (room.step % 2 === 0 && tableState(room).pending.some((p) => p.id === fm.uid)) render(room);
+      if (tableState(room).pending.some((p) => p.id === fm.uid)) render(room);
     });
   }
   const { rows } = state;
@@ -264,7 +346,24 @@ function render(value) {
   const need = required ? +turn.must.slice(1) : null;
   let html = '<section class="card command">';
   if (!voting) {
-    if (state.pending.length)
+    if (turn && room.settings.research && !room.picks?.[key]) {
+      $('status-phase').textContent = 'Исследование';
+      html +=
+        '<h2>Исследование бункера</h2><p>' +
+        (isMine ? 'Выберите дверь' : name(turn.uid) + ' выбирает дверь') +
+        '. Откроется новый отсек.</p>';
+      if (isMine)
+        html +=
+          '<div class="turns">' +
+          schedule
+            .map((_, i) =>
+              room.discovered?.['d' + i]
+                ? ''
+                : '<button class="btn-primary" data-door="d' + i + '">Дверь ' + (i + 1) + '</button>',
+            )
+            .join('') +
+          '</div>';
+    } else if (state.pending.length)
       html +=
         '<h2>Открываем карты…</h2><p>Ожидание · ' +
         [...new Set(state.pending.map((p) => name(p.id)))].join(', ') +
@@ -299,10 +398,22 @@ function render(value) {
           : choiceMenu(room, state, alive, fm.uid, hand, specials);
     } else {
       html += '<h2>Обсуждение</h2><p>Все сделали ход. Решите, кому достанется место в убежище.</p>';
-      if (host()) html += '<button id="advance" class="btn-primary">Начать голосование</button>';
+      if (host())
+        html +=
+          '<button id="advance" class="btn-primary">' +
+          (schedule && !schedule[day] ? 'Следующий раунд' : 'Начать голосование') +
+          '</button>';
     }
   } else {
-    html += '<h2>Кого исключить?</h2><p>Голосов ' + voted + ' / ' + eligible.length + '</p>';
+    if (runoff)
+      html +=
+        '<p>Ничья. Выберите одного из лидеров · ' +
+        runoff.map(name).join(', ') +
+        '. При новой ничьей решит жребий.</p>';
+    else if (schedule?.[day] > 1)
+      html += '<p>Голосование ' + (done + 1) + ' из ' + schedule[day] + '</p>';
+    html +=
+      '<h2>Кого исключить?</h2><p id="vote-count">Голосов ' + voted + ' / ' + eligible.length + '</p>';
     if (votes[fm.uid])
       html +=
         '<b>Ваш выбор · ' +
@@ -312,12 +423,38 @@ function render(value) {
     if (host())
       html +=
         '<button id="advance" class="btn-primary" ' +
-        (voted < eligible.length ? 'disabled' : '') +
+        (state.pending.length || voted < eligible.length ? 'disabled' : '') +
         '>Подвести итоги</button>';
   }
-  if (alive.length === 2) html += '<p>Решающий голос также у ' + name(eligible[2]) + '</p>';
+  if (!schedule && alive.length === 2) html += '<p>Решающий голос также у ' + name(eligible[2]) + '</p>';
   if (!eligible.includes(fm.uid)) html += '<p>Вы выбыли и наблюдаете за игрой</p>';
   html += '</section>';
+  if (schedule) {
+    html +=
+      '<p>' +
+      (dual
+        ? 'Два лагеря · изгнанные голосуют и играют спецдействия'
+        : 'Классика · изгнанные наблюдают') +
+      ' · Изгнания по раундам ' +
+      schedule.join(' → ') +
+      '</p>';
+    if (dual && alive.length < room.count)
+      html +=
+        '<p>Снаружи · ' +
+        playerOrder(room)
+          .filter((id) => !alive.includes(id))
+          .map(name)
+          .join(', ') +
+        '</p>';
+    if (eligible.includes(fm.uid)) {
+      const powers = powerMenu(room, state, eligible, fm.uid, specials);
+      if (powers)
+        html +=
+          '<section class="card"><h3>Спецдействия · в любой момент, без потери хода</h3>' +
+          powers +
+          '</section>';
+    }
+  }
   if (state.log.length)
     html +=
       '<div class="effects">' + state.log.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') + '</div>';
@@ -337,7 +474,14 @@ function render(value) {
       )
       .join('') +
     '</details>';
-  html += '<section class="card">' + briefing(room.settings) + worldCards(room.settings) + '</section>';
+  html +=
+    '<section class="card">' +
+    briefing(world) +
+    (schedule && world.threats.length
+      ? '<p>В финале сработает одна случайная угроза из открытых.</p>'
+      : '') +
+    worldCards(world) +
+    '</section>';
   for (const id of [...alive, ...playerOrder(room).filter((uid) => !alive.includes(uid))]) {
     const out = !alive.includes(id);
     html +=
@@ -351,14 +495,22 @@ function render(value) {
       name(id) +
       '</h2><p>' +
       (out
-        ? 'Исключён'
+        ? dual
+          ? 'Внешний лагерь'
+          : 'Исключён'
         : turn?.uid === id
           ? 'Сейчас ходит'
           : id === room.host
             ? 'Ведущий'
             : 'Участник') +
       '</p></div></div>';
-    if (voting && eligible.includes(fm.uid) && !out && id !== fm.uid && !votes[fm.uid])
+    if (
+      voting &&
+      eligible.includes(fm.uid) &&
+      candidates.includes(id) &&
+      id !== fm.uid &&
+      !votes[fm.uid]
+    )
       html += '<button class="btn-danger" data-vote="' + id + '">Исключить · ' + name(id) + '</button>';
     html +=
       '<div class="tiles">' +
@@ -368,7 +520,20 @@ function render(value) {
   const open = new Set(
     [...content.querySelectorAll('details[open]')].map((d) => d.querySelector('summary').textContent),
   );
+  const previous = new Map(
+    [...content.querySelectorAll('select')].map((el) => [
+      el.id || el.nextElementSibling.dataset.action,
+      el.value,
+    ]),
+  );
   content.innerHTML = html;
+  content.querySelectorAll('select').forEach((el) => {
+    const selected = previous.get(el.id || el.nextElementSibling.dataset.action);
+    if ([...el.options].some((o) => o.value === selected)) el.value = selected;
+  });
+  content
+    .querySelectorAll('[data-door]')
+    .forEach((button) => (button.onclick = () => run(() => fm.explore(key, button.dataset.door))));
   content.querySelectorAll('details').forEach((d, i) => {
     d.open = open.has(d.querySelector('summary').textContent);
   });
@@ -382,10 +547,14 @@ function render(value) {
   content.querySelectorAll('[data-action]').forEach((button) => {
     const action = button.dataset.action;
     button.onclick = () =>
-      run(() => fm.move(turn, action, specials[action], button.previousElementSibling.value));
+      run(() =>
+        schedule
+          ? fm.play(value.step, action, specials[action], button.previousElementSibling.value)
+          : fm.move(turn, action, specials[action], button.previousElementSibling.value),
+      );
   });
   if ($('withdraw-vote')) $('withdraw-vote').onclick = () => run(() => fm.withdrawVote(round));
-  if ($('advance')) $('advance').onclick = () => run(() => fm.advance(value));
+  if ($('advance')) $('advance').onclick = () => run(() => fm.advance(room));
   content.querySelectorAll('[data-vote]').forEach((button) => {
     button.onclick = () => run(() => fm.vote(round, button.dataset.vote));
   });
@@ -419,7 +588,7 @@ function briefing(settings) {
           '</p>',
       )
       .join('') +
-    '<details><summary>Как выжить и выполнить цель</summary><p>Карта бункера добавляет один указанный ресурс, угроза отнимает один, если он есть. На каждые четыре места с округлением вверх нужна одна единица каждого ресурса. Для выживания обеспечьте хотя бы две трети общей потребности. Излишки одного ресурса не заменяют другой. Для цели нужны все указанные ресурсы в полном объёме. Их можно использовать и для выживания, и для цели.</p><p>В финале карты экипажа автоматически откроются для подсчёта. Карты выбывших не учитываются.</p>' +
+    '<details><summary>Как выжить и выполнить цель</summary><p>Карта бункера добавляет один указанный ресурс, угроза отнимает один, если он есть. На каждые четыре места с округлением вверх нужна одна единица каждого ресурса. Для выживания обеспечьте хотя бы две трети общей потребности. Излишки одного ресурса не заменяют другой. Для цели нужны все указанные ресурсы в полном объёме. Их можно использовать и для выживания, и для цели.</p><p>В финале карты экипажа автоматически откроются для подсчёта. В режиме «Два лагеря» изгнанные выживают отдельно, без ресурсов убежища.</p>' +
     settings.labels
       .map((label) => '<p><b>' + escapeHTML(label) + '</b> · ' + escapeHTML(ruleFor(label)) + '</p>')
       .join('') +
@@ -428,10 +597,12 @@ function briefing(settings) {
 }
 
 let sendingCrew = false;
-async function finishCrew(alive) {
+async function finishCrew(alive, world) {
+  const dual = world.mode === 'camps';
+  const outside = dual ? playerOrder(room).filter((id) => !alive.includes(id)) : [];
   const { labels, disasters = ['Изоляция'] } = room.settings;
   const panel = $('outcome');
-  const pending = alive.filter(
+  const pending = [...alive, ...outside].filter(
     (id) => !labels.every((_, i) => typeof room.crew?.[id]?.['c' + i] === 'string'),
   );
   if (pending.length) {
@@ -459,11 +630,53 @@ async function finishCrew(alive) {
     return;
   }
   const { rows } = tableState(room);
-  const crew = alive.map((id) => ({ name: room.players[id], cards: { ...room.crew[id], ...rows[id] } }));
+  const team = (ids) =>
+    ids.map((id) => ({ name: room.players[id], cards: { ...room.crew[id], ...rows[id] } }));
+  const crew = team(alive),
+    exiles = team(outside);
+  const wild = { labels, bunkers: [], threats: discoveries.get('outside')?.threats || [] };
   const active = disasters.map(scenarioFor);
   const others = scenarios.filter((s) => !active.includes(s));
   function outcome(s) {
-    const r = assess(room.settings, crew, s);
+    const r = assess(world, crew, s);
+    let report = '';
+    if (dual) {
+      const w = assess(wild, exiles, s);
+      const ending = r.survived
+        ? w.survived
+          ? 'Оба лагеря выжили. На рассвете у шлюза начался обмен припасами.'
+          : 'Внутри зажёгся свет. Снаружи на перекличку никто не ответил.'
+        : w.survived
+          ? 'Изгнанные выжили. Из пустого бункера они вынесли журнал последней смены.'
+          : 'Оба лагеря погибли. Автоматический маяк всё ещё просит о помощи.';
+      report =
+        '<section><h3>Снаружи · ' +
+        exiles.map((p) => escapeHTML(p.name)).join(', ') +
+        '</h3><p>' +
+        (w.survived ? 'Выжили' : 'Погибли') +
+        ' · ' +
+        w.percent +
+        '% потребностей закрыто</p>' +
+        w.losses.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') +
+        '<details><summary>Ресурсы изгнанных</summary>' +
+        s.needs
+          .map(
+            (k) =>
+              '<p>' +
+              k +
+              ' · ' +
+              w.sources[k].length +
+              ' из ' +
+              w.target +
+              ' · ' +
+              escapeHTML(w.sources[k].join(' • ') || 'Нет источников') +
+              '</p>',
+          )
+          .join('') +
+        '</details><p><b>' +
+        ending +
+        '</b></p></section>';
+    }
     const goals = missions(room.settings);
     const keys = [...new Set([...s.needs, ...goals.flatMap((g) => g.needs)])];
     return (
@@ -503,7 +716,9 @@ async function finishCrew(alive) {
             '</p>',
         )
         .join('') +
-      '</details></article>'
+      '</details>' +
+      report +
+      '</article>'
     );
   }
   panel.innerHTML =

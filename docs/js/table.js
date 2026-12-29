@@ -67,12 +67,19 @@ function choiceMenu(room, state, alive, uid, hand, specials) {
       ? []
       : ['<option value="c' + i + '">' + escapeHTML(label + ' · ' + hand[i]) + '</option>'],
   );
-  let html = '<p>Можно открыть одну карту, сыграть спецдействие или пропустить ход.</p>';
+  let html = '<p>Можно открыть одну карту или пропустить ход.</p>';
   if (hidden.length)
     html +=
       '<div class="pick"><select id="choice" aria-label="Что открыть">' +
       hidden.join('') +
       '</select><button class="btn-primary" id="reveal">Открыть</button></div>';
+  if (!room.settings.schedule) html += powerMenu(room, state, alive, uid, specials);
+  return html + '<button id="pass" class="btn-ghost">Пропустить ход</button>';
+}
+
+function powerMenu(room, state, alive, uid, specials) {
+  const { labels } = room.settings;
+  let html = '';
   for (const [key, value] of Object.entries(specials)) {
     if (state.used[uid].has(key)) continue;
     const { type, title, description } = actionInfo(value);
@@ -103,5 +110,5 @@ function choiceMenu(room, state, alive, uid, hand, specials) {
       key +
       '">Применить</button></div></div>';
   }
-  return html + '<button id="pass" class="btn-ghost">Пропустить ход</button>';
+  return html;
 }
