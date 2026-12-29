@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>БУНКЕР — Игра выживания</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div id="offline" hidden>Нет соединения · восстанавливаем связь…</div>
+<noscript>Для игры включите JavaScript.</noscript>
+
+<!-- ═══════════════════════════════════════════════════
+     SCREEN: HOME
+     ═══════════════════════════════════════════════════ -->
+<div id="screen-home" class="screen active">
+  <div style="text-align:center; padding-top:40px;">
+    <div class="game-logo">БУНКЕР</div>
+    <p class="game-tagline">Выжить. Убедить. Войти.</p>
+  </div>
+
+  <button class="btn-primary" id="resume" hidden>Вернуться в комнату</button>
+  <div class="card-elevated" style="max-width:460px; margin:0 auto; width:100%;">
+    <h3 style="margin-bottom:20px; text-align:center;">Создать комнату</h3>
+    <div class="field" style="margin-bottom:12px">
+      <label>Твоё имя</label>
+      <input id="host-name" type="text" placeholder="Введи имя хоста" maxlength="20">
+    </div>
+    <button class="btn-primary w-full" onclick="createRoom()">Создать комнату</button>
+  </div>
+
+  <div style="text-align:center; color:var(--border-glow); font-size:12px; font-family:var(--font-display);">— или —</div>
+
+  <div class="card" style="max-width:460px; margin:0 auto; width:100%;">
+    <h3 style="margin-bottom:20px; text-align:center;">Войти в комнату</h3>
+    <div class="field" style="margin-bottom:12px">
+      <label>Твоё имя</label>
+      <input id="join-name" type="text" placeholder="Введи своё имя" maxlength="20">
+    </div>
+    <div class="field" style="margin-bottom:16px">
+      <label>Код комнаты</label>
+      <input id="join-code" type="text" placeholder="AB3D"
+        maxlength="4"
+        style="text-transform:uppercase; letter-spacing:0.2em; font-family:var(--font-display); font-size:18px; text-align:center;"
+        oninput="this.value=this.value.toUpperCase()">
+    </div>
+    <button class="btn-ghost w-full" onclick="joinRoom()">Войти в комнату</button>
+  </div>
+
+  <button class="btn-ghost" onclick="editDecks()">Редактор колод</button>
+  <p id="connection" role="status">Подключение…</p>
+  <p style="text-align:center; color:var(--ash); font-size:11px; font-style:italic">
+    Постапокалиптическая игра на 3–16 игроков
+  </p>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     SCREEN: LOBBY
+     ═══════════════════════════════════════════════════ -->
+<div id="screen-lobby" class="screen">
+  <div class="flex items-center justify-between">
+    <h2>Лобби</h2>
+    <span style="font-family:var(--font-display); font-size:12px; color:var(--ash);" id="lobby-count">0 игроков</span>
+  </div>
+
+  <!-- Room code — only host sees this -->
+  <div id="lobby-code-section" style="display:none">
+    <p class="room-code-hint">Код комнаты — поделись с игроками</p>
+    <div class="room-code" onclick="copyRoomCode()" title="Нажми чтобы скопировать" id="lobby-code">----</div>
+    <canvas id="qr" aria-label="QR-код для входа в комнату"></canvas>
+    <p class="room-code-hint">Наведите камеру телефона для входа</p>
+    <p class="room-code-hint" style="margin-top:6px">Нажми чтобы скопировать</p>
+  </div>
+
+  <div>
+    <h3 style="margin-bottom:12px">Игроки в комнате</h3>
+    <div class="player-list" id="lobby-player-list"></div>
+  </div>
+
+  <!-- Settings — only visible to host -->
+  <div id="host-controls" style="display:none">
+    <div class="card">
+      <h3 style="margin-bottom:16px">Настройки игры</h3>
+      <label>Колода<select id="deck" onchange="lobby()"></select></label>
+      <button class="btn-ghost" onclick="editDecks()">Изменить колоды</button>
+      <div class="grid-2">
+        <label>Мест в убежище<input id="seats" type="number" value="2" min="1" max="15"></label>
+        <label>Обсуждение, сек.<input id="seconds" type="number" value="180" min="15" max="3600"></label>
+      </div>
+      <p id="deck-info"></p>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px; align-items:center;">
+      <button class="btn-primary" id="btn-start-game" onclick="startGame()" disabled style="width:100%; max-width:360px; padding:16px;">
+        Начать игру
+      </button>
+      <p id="start-hint" class="text-muted" style="font-size:12px; text-align:center;"></p>
+    </div>
+  </div>
+
+  <p id="waiting">Ведущий выбирает настройки партии…</p>
+  <button class="btn-ghost" onclick="leave()">На главную</button>
+</div>
+<div class="screen" id="screen-editor">
+  <h2>Редактор колод</h2>
+  <p>Сохранение в этом браузере. Перенос между устройствами через JSON.</p>
+  <div class="row"><select id="library"></select><button class="btn-ghost" id="copy">Создать копию</button>
+  <button class="btn-ghost" id="blank">Новая колода</button></div>
+  <label>Название колоды<input id="deck-name" maxlength="500"></label>
+  <div class="row"><select id="categories"></select><button class="btn-ghost" id="add-category">+ Категория</button></div>
+  <div id="category" class="card"></div>
+  <div class="row"><button id="save" class="btn-primary">Сохранить</button>
+  <button id="export" class="btn-ghost">Экспорт JSON</button>
+  <label>Импорт JSON<input type="file" id="import" accept=".json"></label>
+  <button class="btn-danger" id="delete">Удалить колоду</button>
+  <button class="btn-ghost" id="back">Назад</button></div>
+</div>
+<!-- ═══════════════════════════════════════════════════
+     SCREEN: GAME
+     ═══════════════════════════════════════════════════ -->
+<div id="screen-game" class="screen">
+
+  <!-- Status bar -->
+  <div class="status-bar">
+    <span class="round-indicator" id="status-round">Раунд 1</span>
+    <span id="status-phase"></span>
+    <span style="font-size:12px; color:var(--ash); font-family:var(--font-display);" id="status-alive"></span>
+  </div>
+
+  <!-- Dynamic phase content -->
+  <div id="game-phase-content"></div>
+  <form class="card" id="chat" hidden>
+    <h3>Чат комнаты</h3>
+    <div id="messages" aria-live="polite"></div>
+    <div class="row"><input id="message" maxlength="400" placeholder="Написать всем" aria-label="Сообщение"><button class="btn-ghost">Отправить</button></div>
+  </form>
+
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     SCREEN: FINAL
+     ═══════════════════════════════════════════════════ -->
+<div id="screen-final" class="screen">
+  <div style="text-align:center; padding-top:40px;">
+    <h1 style="margin-bottom:8px;">ИТОГИ</h1>
+    <p class="game-tagline">Последняя запись в журнале</p>
+  </div>
+
+  <div class="card-elevated" style="text-align:center; padding:40px 24px;">
+    <h3 style="margin-bottom:24px; color:var(--hazard)">Экипаж убежища</h3>
+    <div class="winners-grid" id="final-winners"></div>
+  </div>
+
+  <div class="card" style="text-align:center;">
+    <div id="outcome" class="stack"></div><div id="final-stats"></div>
+  </div>
+
+  <div style="text-align:center;">
+    <button class="btn-ghost" onclick="leave()">Сыграть снова</button>
+  </div>
+</div>
+
+<!-- ── TOAST ─────────────────────────────────────── -->
+<div id="toast"></div>
+
+<!-- ── SCRIPTS ────────────────────────────────────── -->
+
+<!-- Firebase SDK (compat v11) -->
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-database-compat.js"></script>
+
+<!-- Game modules -->
+<script src="vendor/qrcode.js"></script>
+<script src="js/scenarios.js"></script>
+<script src="js/game-engine.js"></script>
+<script src="js/firebase-manager.js"></script>
+<script src="js/timer.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/app.js"></script>
+
+</body>
+</html>

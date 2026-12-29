@@ -1,0 +1,759 @@
+/* ================================================================
+   BUNKER GAME — STYLESHEET
+   Aesthetic: Industrial Soviet brutalism meets digital apocalypse
+   Font: Unbounded (display) + Courier Prime (mono/body)
+   Palette: Hazard yellow + ash gray + blood red on near-black
+   ================================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Unbounded:wght@400;700;900&family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap');
+
+:root {
+  --bg-void: #0c0c0a;
+  --bg-bunker: #141412;
+  --bg-surface: #1e1e1a;
+  --bg-elevated: #272722;
+  --border: #3a3a32;
+  --border-glow: #6b6b50;
+
+  --hazard: #e8c84a;
+  --hazard-dim: #a08c30;
+  --hazard-bg: rgba(232, 200, 74, 0.08);
+  --blood: #c23b2e;
+  --blood-dim: #8c2a20;
+  --blood-bg: rgba(194, 59, 46, 0.1);
+  --ash: #9c9c8a;
+  --ash-light: #c8c8b0;
+  --white: #f0f0e8;
+
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  --font-display: 'Unbounded', monospace;
+  --font-body: 'Courier Prime', 'Courier New', monospace;
+
+  --timer-danger: #c23b2e;
+  --timer-warn: #e8a03a;
+  --timer-safe: #e8c84a;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg-void);
+  color: var(--white);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.6;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ── SCANLINE OVERLAY ─────────────────────────────── */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.08) 2px,
+    rgba(0,0,0,0.08) 4px
+  );
+  pointer-events: none;
+  z-index: 9999;
+}
+
+/* ── TYPOGRAPHY ───────────────────────────────────── */
+h1, h2, h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+h1 { font-size: clamp(28px, 5vw, 52px); font-weight: 900; color: var(--hazard); }
+h2 { font-size: clamp(18px, 3vw, 28px); font-weight: 700; color: var(--white); }
+h3 { font-size: 14px; font-weight: 700; color: var(--ash); text-transform: uppercase; letter-spacing: 0.12em; }
+
+/* ── SCREENS ──────────────────────────────────────── */
+.screen {
+  display: none;
+  min-height: 100vh;
+  padding: 24px 20px;
+  max-width: 900px;
+  margin: 0 auto;
+}
+.screen.active { display: flex; flex-direction: column; gap: 24px; }
+
+/* ── CARDS & SURFACES ─────────────────────────────── */
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px 24px;
+}
+
+.card-elevated {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-glow);
+  border-radius: var(--radius-lg);
+  padding: 20px 24px;
+}
+
+/* ── BUTTONS ──────────────────────────────────────── */
+button {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  border: none;
+  border-radius: var(--radius-md);
+  padding: 12px 24px;
+  transition: transform 0.1s, opacity 0.15s;
+}
+button:active { transform: scale(0.97); }
+button:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.btn-primary {
+  background: var(--hazard);
+  color: var(--bg-void);
+}
+.btn-primary:hover:not(:disabled) { background: #f0d060; }
+
+.btn-danger {
+  background: var(--blood);
+  color: var(--white);
+}
+.btn-danger:hover:not(:disabled) { background: #d44438; }
+
+.btn-ghost {
+  background: transparent;
+  color: var(--ash-light);
+  border: 1px solid var(--border);
+}
+.btn-ghost:hover:not(:disabled) {
+  border-color: var(--border-glow);
+  color: var(--white);
+}
+
+.btn-skip {
+  background: rgba(232,200,74,0.12);
+  color: var(--hazard);
+  border: 1px solid var(--hazard-dim);
+}
+.btn-skip.voted {
+  background: var(--hazard-bg);
+  border-color: var(--hazard);
+}
+
+/* ── INPUTS ───────────────────────────────────────── */
+input, select {
+  background: var(--bg-bunker);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--white);
+  font-family: var(--font-body);
+  font-size: 15px;
+  padding: 10px 14px;
+  width: 100%;
+  transition: border-color 0.15s;
+}
+input:focus, select:focus {
+  outline: none;
+  border-color: var(--hazard-dim);
+}
+select option { background: var(--bg-bunker); }
+
+label {
+  display: block;
+  font-size: 11px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ash);
+  margin-bottom: 6px;
+}
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+
+/* ── TIMER ────────────────────────────────────────── */
+.timer {
+  font-family: var(--font-display);
+  font-size: 48px;
+  font-weight: 900;
+  text-align: center;
+  color: var(--timer-safe);
+  letter-spacing: -0.03em;
+  transition: color 0.3s;
+  position: relative;
+}
+.timer.warn { color: var(--timer-warn); }
+.timer.danger {
+  color: var(--timer-danger);
+  animation: pulse-red 0.8s infinite;
+}
+
+@keyframes pulse-red {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+/* ── PLAYER LIST ──────────────────────────────────── */
+.player-list { display: flex; flex-direction: column; gap: 8px; }
+
+.player-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-bunker);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: border-color 0.15s;
+}
+.player-item.is-you { border-color: var(--hazard-dim); }
+.player-item.eliminated {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+.player-item.host-badge::after {
+  content: 'ХОСТ';
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--hazard);
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard-dim);
+  border-radius: 3px;
+  padding: 2px 6px;
+  margin-left: auto;
+}
+
+.player-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-glow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--hazard);
+  flex-shrink: 0;
+}
+
+/* ── PLAYER CARDS (in game) ───────────────────────── */
+.player-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.player-game-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  transition: border-color 0.2s;
+}
+.player-game-card.is-you {
+  border-color: var(--hazard-dim);
+  background: var(--hazard-bg);
+}
+.player-game-card.eliminated {
+  opacity: 0.3;
+  filter: grayscale(1);
+}
+
+.card-category {
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--ash);
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.card-value {
+  font-size: 14px;
+  color: var(--white);
+  font-weight: 700;
+}
+
+.card-hidden {
+  font-size: 13px;
+  color: var(--border-glow);
+  font-style: italic;
+}
+
+/* ── DISASTER CARD ────────────────────────────────── */
+.disaster-card {
+  background: var(--blood-bg);
+  border: 1px solid var(--blood-dim);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  text-align: center;
+}
+.disaster-card h2 { color: var(--blood); margin-bottom: 12px; }
+.disaster-card p { color: var(--ash-light); line-height: 1.7; }
+
+/* ── BUNKER CARD ──────────────────────────────────── */
+.bunker-card {
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard-dim);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+}
+
+/* ── VOTE BUTTON GRID ─────────────────────────────── */
+.vote-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.vote-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--ash-light);
+  font-family: var(--font-body);
+  font-size: 14px;
+  padding: 14px 16px;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vote-btn:hover { border-color: var(--blood-dim); color: var(--white); }
+.vote-btn.selected {
+  background: var(--blood-bg);
+  border-color: var(--blood);
+  color: var(--white);
+}
+
+/* ── PHASE BADGE ──────────────────────────────────── */
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 5px 12px;
+  border-radius: 3px;
+}
+.phase-badge.discussion {
+  color: var(--hazard);
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard-dim);
+}
+.phase-badge.voting {
+  color: #e87050;
+  background: rgba(232, 112, 80, 0.1);
+  border: 1px solid rgba(232, 112, 80, 0.4);
+}
+.phase-badge.result {
+  color: var(--ash-light);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+/* ── RESULT DISPLAY ───────────────────────────────── */
+.result-ejected {
+  text-align: center;
+  padding: 32px;
+  background: var(--blood-bg);
+  border: 1px solid var(--blood-dim);
+  border-radius: var(--radius-lg);
+}
+.result-tie {
+  text-align: center;
+  padding: 28px;
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard-dim);
+  border-radius: var(--radius-lg);
+}
+
+/* ── ROOM CODE DISPLAY ────────────────────────────── */
+.room-code {
+  font-family: var(--font-display);
+  font-size: 38px;
+  font-weight: 900;
+  letter-spacing: 0.2em;
+  color: var(--hazard);
+  text-align: center;
+  padding: 24px;
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard-dim);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: background 0.15s;
+  user-select: all;
+}
+.room-code:hover { background: rgba(232, 200, 74, 0.14); }
+.room-code-hint {
+  font-size: 11px;
+  color: var(--ash);
+  text-align: center;
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+/* ── PROGRESS BAR ─────────────────────────────────── */
+.progress-bar {
+  height: 3px;
+  background: var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--hazard);
+  transition: width 0.5s linear;
+  border-radius: 2px;
+}
+
+/* ── ROUND INDICATOR ──────────────────────────────── */
+.round-indicator {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--ash);
+  text-transform: uppercase;
+}
+
+/* ── STATUS BAR ───────────────────────────────────── */
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background: var(--bg-bunker);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  flex-wrap: wrap;
+}
+
+/* ── LOGO / HEADER ────────────────────────────────── */
+.game-logo {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: clamp(36px, 8vw, 80px);
+  color: var(--hazard);
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+.game-tagline {
+  font-size: 13px;
+  color: var(--ash);
+  font-style: italic;
+  letter-spacing: 0.05em;
+}
+
+/* ── WINNER DISPLAY ───────────────────────────────── */
+.winners-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: center;
+  padding: 24px 0;
+}
+.winner-badge {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 12px 20px;
+  background: var(--hazard-bg);
+  border: 1px solid var(--hazard);
+  border-radius: var(--radius-md);
+  color: var(--hazard);
+}
+
+/* ── DIVIDER ──────────────────────────────────────── */
+.divider {
+  height: 1px;
+  background: var(--border);
+  border: none;
+  margin: 4px 0;
+}
+
+/* ── TOAST ────────────────────────────────────────── */
+#toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%) translateY(80px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-glow);
+  border-radius: var(--radius-md);
+  padding: 12px 24px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--white);
+  z-index: 10000;
+  transition: transform 0.3s ease;
+  white-space: nowrap;
+}
+#toast.show { transform: translateX(-50%) translateY(0); }
+#toast.error { border-color: var(--blood-dim); color: #f08070; }
+#toast.success { border-color: var(--hazard-dim); color: var(--hazard); }
+
+/* ── SKIP PROGRESS ────────────────────────────────── */
+.skip-info {
+  font-size: 12px;
+  color: var(--ash);
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* ── UTIL ─────────────────────────────────────────── */
+.flex { display: flex; }
+.flex-col { flex-direction: column; }
+.items-center { align-items: center; }
+.justify-between { justify-content: space-between; }
+.gap-8 { gap: 8px; }
+.gap-12 { gap: 12px; }
+.gap-16 { gap: 16px; }
+.gap-24 { gap: 24px; }
+.text-center { text-align: center; }
+.text-muted { color: var(--ash); }
+.text-hazard { color: var(--hazard); }
+.text-blood { color: var(--blood); }
+.mt-4 { margin-top: 4px; }
+.mt-8 { margin-top: 8px; }
+.mt-16 { margin-top: 16px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.w-full { width: 100%; }
+
+/* ══════════════════════════════════════════════════════════
+   MOBILE — всё что ≤ 600px
+   ══════════════════════════════════════════════════════════ */
+@media (max-width: 600px) {
+
+  /* Экраны: меньше отступы по бокам */
+  .screen {
+    padding: 16px 14px;
+    gap: 16px;
+  }
+
+  /* Карточки: убираем лишний padding */
+  .card,
+  .card-elevated {
+    padding: 16px;
+  }
+
+  /* Код комнаты: уменьшаем шрифт чтобы XXXXXX влез */
+  .room-code {
+    font-size: clamp(22px, 8vw, 34px);
+    letter-spacing: 0.12em;
+    padding: 18px 12px;
+  }
+
+  /* Таймер: чуть меньше на телефоне */
+  .timer {
+    font-size: 38px;
+  }
+
+  /* Настройки (2 колонки) → 1 колонка на телефоне */
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+
+  /* Карточки игроков в игре: 1 колонка вместо авто-fill */
+  .player-card-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  /* Сетка голосования: 1 колонка */
+  .vote-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Статус-бар: wrap + меньше gap */
+  .status-bar {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  /* Кнопки таймера + skip — вертикально */
+  .timer-skip-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .timer-skip-row .timer {
+    text-align: center;
+  }
+  .timer-skip-row .btn-skip {
+    width: 100%;
+  }
+
+  /* Toast: растягиваем на всю ширину с отступами */
+  #toast {
+    left: 14px;
+    right: 14px;
+    width: auto;
+    transform: translateX(0) translateY(80px);
+    text-align: center;
+    white-space: normal;
+  }
+  #toast.show {
+    transform: translateX(0) translateY(0);
+  }
+
+  /* Кнопки действий — на всю ширину */
+  .btn-primary,
+  .btn-danger,
+  .btn-ghost {
+    width: 100%;
+    padding: 14px 20px;
+  }
+
+  /* Кнопку skip — тоже на всю */
+  .btn-skip {
+    width: 100%;
+    text-align: center;
+  }
+
+  /* Результат изгнания: меньше padding */
+  .result-ejected,
+  .result-tie {
+    padding: 20px 16px;
+  }
+
+  /* Карточка катастрофы в игре */
+  .disaster-card {
+    padding: 16px;
+  }
+
+  /* Логотип на главной */
+  .game-logo {
+    font-size: clamp(40px, 12vw, 60px);
+  }
+
+  /* Убираем hover-эффекты (на тач они залипают) */
+  .vote-btn:hover,
+  .btn-primary:hover,
+  .btn-ghost:hover,
+  .btn-danger:hover {
+    background: unset;
+    border-color: unset;
+    color: unset;
+  }
+  .vote-btn.selected {
+    background: var(--blood-bg);
+    border-color: var(--blood);
+    color: var(--white);
+  }
+  .btn-primary { background: var(--hazard); color: var(--bg-void); }
+  .btn-ghost { background: transparent; color: var(--ash-light); border-color: var(--border); }
+
+  /* Аватар чуть меньше */
+  .player-avatar {
+    width: 30px;
+    height: 30px;
+    font-size: 11px;
+  }
+
+  /* input type=number — убираем стрелки на iOS */
+  input[type=number] {
+    -moz-appearance: textfield;
+  }
+  input[type=number]::-webkit-outer-spin-button,
+  input[type=number]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  /* Код для ввода (join) — подгоняем размер */
+  #join-code {
+    font-size: 22px;
+    letter-spacing: 0.15em;
+    padding: 12px 10px;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════
+   ОЧЕНЬ МАЛЕНЬКИЙ ЭКРАН — ≤ 380px (iPhone SE и похожие)
+   ══════════════════════════════════════════════════════════ */
+@media (max-width: 380px) {
+  .screen {
+    padding: 12px 10px;
+    gap: 12px;
+  }
+
+  .card, .card-elevated {
+    padding: 12px;
+  }
+
+  .timer {
+    font-size: 32px;
+  }
+
+  .room-code {
+    font-size: 20px;
+    letter-spacing: 0.08em;
+    padding: 14px 8px;
+  }
+
+  h2 {
+    font-size: 16px;
+  }
+
+  /* Карточки игроков — 1 колонка на самых маленьких */
+  .player-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .game-logo {
+    font-size: 36px;
+  }
+}
+
+[hidden] {display:none!important}
+#screen-home {max-width:510px; gap:16px}
+#connection, #deck-info, #waiting {color:var(--ash-light); text-align:center}
+#offline {background:var(--blood-dim); text-align:center; padding:8px}
+.row {display:flex; align-items:center; flex-wrap:wrap; gap:10px}
+.row > select, .row > label {flex:1; min-width:155px}
+#host-controls .card, #category, #game-phase-content, .stack {display:grid; gap:14px; margin-bottom:16px; grid-template-columns:minmax(0,1fr)}
+#game-phase-content .card {display:grid; gap:10px}
+#game-phase-content b, .highlight {color:var(--hazard)}
+.card, .screen {overflow-wrap:anywhere; min-width:0}
+input,select {min-width:0; max-width:100%; width:100%; font-size:16px}
+input[type=checkbox] {width:auto; accent-color:var(--hazard)}
+.edit-line {display:grid; grid-template-columns:minmax(0,1fr) 76px 46px; gap:6px; align-items:center}
+.edit-line button,.edit-line input {padding:10px 6px}
+.room-code {font-size:clamp(18px,5vw,36px); letter-spacing:.12em}
+.player {border-left:3px solid var(--hazard); padding:10px 14px; background:var(--bg-surface)}
+.out {border-color:var(--blood);color:var(--ash)}
+#toast {white-space:normal; width:max-content; max-width:90vw}
+#screen-home button {min-height:44px}
+details summary {cursor:pointer; color:var(--hazard)}
+#messages {max-height:14rem; overflow:auto; margin:12px 0}
+#message {flex:1; min-width:140px}
+#qr {display:block; width:min(216px,100%); margin:14px auto; image-rendering:pixelated}
+#outcome {text-align:left}
+#outcome article {padding:16px; border:1px solid var(--border); border-radius:8px; background:var(--bg-bunker)}
+#outcome p, .brief p {margin-block:8px}
+#outcome summary,.brief summary {font-weight:bold; padding-block:6px}
+#outcome meter {display:block; width:100%;height:22px}
