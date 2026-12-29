@@ -303,7 +303,12 @@ function render(value) {
     }
   } else {
     html += '<h2>Кого исключить?</h2><p>Голосов ' + voted + ' / ' + eligible.length + '</p>';
-    if (votes[fm.uid]) html += '<b>Ваш выбор · ' + name(votes[fm.uid]) + '</b>';
+    if (votes[fm.uid])
+      html +=
+        '<b>Ваш выбор · ' +
+        name(votes[fm.uid]) +
+        '</b>' +
+        '<button id="withdraw-vote" class="btn-ghost">Отменить голос</button>';
     if (host())
       html +=
         '<button id="advance" class="btn-primary" ' +
@@ -379,9 +384,10 @@ function render(value) {
     button.onclick = () =>
       run(() => fm.move(turn, action, specials[action], button.previousElementSibling.value));
   });
+  if ($('withdraw-vote')) $('withdraw-vote').onclick = () => run(() => fm.withdrawVote(round));
   if ($('advance')) $('advance').onclick = () => run(() => fm.advance(value));
   content.querySelectorAll('[data-vote]').forEach((button) => {
-    button.onclick = () => run(() => fm.submit('votes', round, button.dataset.vote));
+    button.onclick = () => run(() => fm.vote(round, button.dataset.vote));
   });
 }
 

@@ -78,6 +78,7 @@ class FirebaseManager {
       if (!snap.val()) this.cleanupArmed = false;
       else if (this.latest) watch(this.latest);
     });
+    this.renderBoard = render;
     board.on(
       'value',
       (snap) => {
@@ -85,7 +86,7 @@ class FirebaseManager {
         this.latest = value;
         if (this.leaving) return;
         watch(value);
-        if (value) render(value);
+        if (value && !this.ballotPending) render(value);
       },
       (e) => {
         if (!this.leaving) onError(e);
@@ -124,13 +125,54 @@ class FirebaseManager {
       'board/queues/r0': makeQueue(playerOrder(room), deal.settings.required),
     });
   }
+  // RTDB emits speculative local snapshots before it accepts a write. Never
+  // start a new round or publish final hands based on an unconfirmed ballot.
+  async updateBallot(update) {
+    if (this.ballotPending) return;
+    this.ballotPending = true;
+    try {
+      await this.board.update(update);
+    } finally {
+      this.ballotPending = false;
+      if (this.latest) this.renderBoard(this.latest);
+    }
+  }
+
   async advance(room) {
     const step = room.step + 1,
       update = { step };
-    if (step % 2 === 0)
+    if (step % 2 === 0) {
+      const key = 'r' + (step / 2 - 1);
+      const { alive, history } = standings(room);
+      const votes = room.votes?.[key] || {};
+      if (!voters(alive, history).every((id) => alive.includes(votes[id]) && votes[id] !== id))
+        throw Error('Дождитесь всех голосов');
+      // Bind the new queue to the same ballot revision the host counted.
+      if (room.revisions?.[key]) update['confirmed/' + key] = room.revisions[key];
       update['queues/r' + step / 2] = makeQueue(standings({ ...room, step }).alive, [], step / 2);
-    await this.board.update(update);
+    }
+    try {
+      await this.updateBallot(update);
+    } catch (e) {
+      if (step % 2 === 0 && e.code === 'PERMISSION_DENIED')
+        throw Error('Голосование изменилось. Проверьте голоса и повторите подсчёт.');
+      throw e;
+    }
   }
+
+  async withdrawVote(round) {
+    // Atomically invalidate a pending tally, including when several players withdraw together.
+    try {
+      await this.updateBallot({
+        ['votes/r' + round + '/' + this.uid]: null,
+        ['revisions/r' + round]: firebase.database.ServerValue.increment(1),
+      });
+    } catch (e) {
+      if (e.code === 'PERMISSION_DENIED') throw Error('Голосование уже закрыто или голос отменён.');
+      throw e;
+    }
+  }
+
   move(turn, key, text, target) {
     const move = { key };
     if (text !== undefined) move.text = text;
@@ -160,8 +202,8 @@ class FirebaseManager {
     return (await this.base.child('pool/' + cat + '/' + slot).get()).val();
   }
 
-  submit(kind, round, value) {
-    return this.base.child('board/' + kind + '/r' + round + '/' + this.uid).set(value);
+  vote(round, candidate) {
+    return this.updateBallot({ ['votes/r' + round + '/' + this.uid]: candidate });
   }
 }
 const firebaseManager = new FirebaseManager();

@@ -27,6 +27,7 @@ const server = http.createServer((req, res) => {
 async function main() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' });
+  const errors = [];
   try {
     const names = ['Аня', 'Борис', 'Вера'];
     if (process.env.FULL_ROOM) for (let i = 4; i <= 17; i++) names.push('Игрок ' + i);
@@ -34,7 +35,7 @@ async function main() {
       names.map(async (name, i) => {
         const p = await browser.newPage({ viewport: { width: i ? 375 : 1100, height: 850 } });
         p.setDefaultTimeout(10000);
-        p.on('pageerror', console.error);
+        p.on('pageerror', (err) => errors.push(err.message));
         p.on('console', (m) => {
           if (m.type() === 'error') console.log(name, m.text().slice(0, 250));
         });
@@ -306,10 +307,58 @@ async function main() {
     await a.click('[data-vote="' + cid + '"]');
     await a.waitForFunction(() => !!room.votes?.r0?.[fm.uid]);
     await denied(a, 'board/votes/r0/' + aid, bid);
-    await b.click('[data-vote="' + cid + '"]');
+    await b.click('[data-vote="' + aid + '"]');
     await c.click('[data-vote="' + aid + '"]');
+    await a.waitForSelector('#advance:enabled');
+    if (!process.env.GAME_URL) {
+      await a.evaluate(() => {
+        window.previousBallot = room;
+      });
+      const blocked = await a.evaluate(async (uid) => {
+        try {
+          await fm.board.update({ ['votes/r0/' + uid]: null, 'revisions/r0': 1 });
+          return false;
+        } catch (e) {
+          return e.code === 'PERMISSION_DENIED';
+        }
+      }, bid);
+      assert.ok(blocked, 'Cannot withdraw another player’s vote');
+    }
+    await b.click('#withdraw-vote');
+    await all((p) => p.getByText('Голосов 2 / 3').waitFor());
+    assert.ok(await a.isDisabled('#advance'));
+    await b.reload();
+    await b.click('#resume');
+    await b.waitForSelector('[data-vote]');
+    await b.click('[data-vote="' + cid + '"]');
+    await a.waitForSelector('#advance:enabled');
+    if (!process.env.GAME_URL) {
+      const stale = await a.evaluate(async () => {
+        try {
+          await fm.advance(window.previousBallot);
+          return false;
+        } catch (e) {
+          return e.message.includes('Голосование изменилось');
+        }
+      });
+      assert.ok(stale, 'Cannot finalize a stale ballot');
+      await a.waitForFunction(() => room.step === 1);
+    }
     await a.click('#advance');
     await all((p) => p.waitForFunction(() => room.step === 2));
+    assert.deepEqual(await a.evaluate(() => standings(room).alive.sort()), [aid, bid].sort());
+    if (!process.env.GAME_URL)
+      assert.ok(
+        await b.evaluate(async () => {
+          try {
+            await fm.withdrawVote(0);
+            return false;
+          } catch (e) {
+            return e.message.includes('уже закрыто');
+          }
+        }),
+      );
+    console.log('Vote withdrawal, reload, new choice and tally OK');
     await playQueue(1, false);
     await a.click('#advance');
     await a.click('[data-vote="' + bid + '"]');
@@ -330,6 +379,7 @@ async function main() {
     else console.log('Emulator permission checks OK');
   } finally {
     await browser.close();
+    assert.deepEqual(errors, [], 'Browser errors');
   }
 }
 main()
