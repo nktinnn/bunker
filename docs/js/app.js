@@ -46,16 +46,29 @@ function fillInvite() {
 }
 window.addEventListener('hashchange', fillInvite);
 async function init() {
+  showJournal();
+  $('clear-history').onclick = () => {
+    if (confirm('Очистить историю на этом устройстве?')) {
+      localStorage.removeItem(journalKey);
+      showJournal();
+    }
+  };
   fillInvite();
   await loadDecks();
   await fm.init();
+  fm.cleanup().catch((e) => console.warn(e.code));
   ready = true;
   $('connection').textContent = 'Связь установлена';
   const last = localStorage.getItem('lastRoom');
   if (
     last &&
     /^[A-HJ-NP-Z2-9]{4}$/.test(last) &&
-    (await fm.db.ref('rooms/' + last + '/board/players/' + fm.uid).get()).exists()
+    (
+      await fm.db
+        .ref('rooms/' + last + '/board/players/' + fm.uid)
+        .get()
+        .catch(() => null)
+    )?.exists()
   ) {
     $('resume').hidden = false;
     $('resume').textContent = 'Вернуться · ' + last;
@@ -146,6 +159,8 @@ function lobby() {
   $('mode').onchange = preview;
   preview();
   if (host()) drawInvite();
+  $('lobby-transfer').innerHTML = transferPanel();
+  bindTransfer($('lobby-transfer'));
   $('lobby-code-section').style.display = host() ? 'block' : 'none';
   $('lobby-code').textContent = code;
   $('lobby-count').textContent = room.count + ' / 16';
@@ -156,6 +171,7 @@ function lobby() {
         escapeHTML(name) +
         (id === fm.uid ? ' · вы' : '') +
         (id === room.host ? ' ★' : '') +
+        (room.control && !room.online?.[id] ? ' · нет связи' : '') +
         '</div>',
     )
     .join('');
@@ -227,6 +243,14 @@ function render(value) {
   const previousRoom = room;
   room = value;
 
+  if (previousRoom && previousRoom.match !== room.match) {
+    hand = specials = null;
+    drawing = false;
+    discoveries.clear();
+    $('outcome').replaceChildren();
+    $('game-phase-content').replaceChildren();
+    $('rematch').hidden = true;
+  }
   if (room.step == null) {
     if (!$('screen-editor').classList.contains('active')) showScreen('screen-lobby');
     lobby();
@@ -245,11 +269,12 @@ function render(value) {
   const name = (id) => escapeHTML(room.players[id]) + (id === fm.uid ? ' (вы)' : '');
   const log = history
     .map(
-      ({ ejected, counts, day, repeat, lot }) =>
+      ({ ejected, counts, day, repeat, lot, absent }) =>
         '<p>Раунд ' +
         (day + 1) +
         (repeat ? ' · переголосование' : '') +
         (lot ? ' · жребий' : '') +
+        (absent ? ' · без голоса ' + absent : '') +
         ' · ' +
         (ejected
           ? 'Исключён — ' + name(ejected)
@@ -265,6 +290,15 @@ function render(value) {
     .join('');
   if (alive.length <= seats) {
     showScreen('screen-final');
+    $('again-info').textContent = host()
+      ? 'Реванш сохранит код и состав. Все вернутся в лобби.'
+      : 'Дождитесь реванша от ведущего или вернитесь на главную.';
+    if (room.ended)
+      $('again-info').textContent +=
+        ' Итоги доступны до ' + new Date(room.ended + 86400000).toLocaleString('ru-RU') + '.';
+    $('rematch').hidden = true;
+    if (room.ended && room.settings.firstHost && !host() && !room.witness?.[fm.uid])
+      run(() => fm.board.child('witness/' + fm.uid).set(true));
     $('final-winners').innerHTML = alive.map((id) => '<b>' + name(id) + '</b>').join('');
     $('final-stats').innerHTML = log;
     if (world.loading) $('outcome').textContent = 'Открываем угрозы…';
@@ -289,6 +323,7 @@ function render(value) {
       const categories = [...labels.map((_, i) => 'c' + i), ...Object.keys(actions)];
       Promise.all(categories.map((key) => fm.pick(key, room.count)))
         .then((values) => {
+          if (value.match !== room.match) return;
           hand = values.slice(0, labels.length);
           specials = Object.fromEntries(
             Object.keys(actions).map((key, i) => [key, values[labels.length + i]]),
@@ -317,17 +352,22 @@ function render(value) {
     $('vote-count') &&
     previousRoom !== room &&
     previousRoom?.step === room.step &&
+    previousRoom.host === room.host &&
+    JSON.stringify(previousRoom.online) === JSON.stringify(room.online) &&
     previousRoom.votes?.[key]?.[fm.uid] === votes[fm.uid] &&
     JSON.stringify(previousRoom.events) === JSON.stringify(room.events) &&
     JSON.stringify(previousRoom.shown) === JSON.stringify(room.shown)
   ) {
     $('vote-count').textContent = 'Голосов ' + voted + ' / ' + eligible.length;
     if (host()) $('advance').disabled = !!state.pending.length || voted < eligible.length;
+    if ($('partial'))
+      $('partial').hidden = !voted || voted === eligible.length || !!state.pending.length;
     return;
   }
   const turn = currentTurn(room);
   const mine = state.pending.filter((p) => p.id === fm.uid);
-  if (mine.length && !publishing) {
+  if (room.settings.firstHost) run(() => publishReveals(state));
+  else if (mine.length && !publishing) {
     publishing = true;
     run(async () => {
       try {
@@ -352,7 +392,7 @@ function render(value) {
         '<h2>Исследование бункера</h2><p>' +
         (isMine ? 'Выберите дверь' : name(turn.uid) + ' выбирает дверь') +
         '. Откроется новый отсек.</p>';
-      if (isMine)
+      if (isMine || host())
         html +=
           '<div class="turns">' +
           schedule
@@ -428,6 +468,8 @@ function render(value) {
   }
   if (!schedule && alive.length === 2) html += '<p>Решающий голос также у ' + name(eligible[2]) + '</p>';
   if (!eligible.includes(fm.uid)) html += '<p>Вы выбыли и наблюдаете за игрой</p>';
+  if (!state.pending.length) html += hostCommands(turn, rows, key, day, voting);
+  html += transferPanel();
   html += '</section>';
   if (schedule) {
     html +=
@@ -493,6 +535,7 @@ function render(value) {
       portrait(id, labels, rows[id]) +
       '<div><h2>' +
       name(id) +
+      (room.control && !room.online?.[id] ? ' · нет связи' : '') +
       '</h2><p>' +
       (out
         ? dual
@@ -527,6 +570,9 @@ function render(value) {
     ]),
   );
   content.innerHTML = html;
+  bindTransfer(content);
+  bindCommands(turn);
+  if ($('partial')) $('partial').hidden = !voted || voted === eligible.length || !!state.pending.length;
   content.querySelectorAll('select').forEach((el) => {
     const selected = previous.get(el.id || el.nextElementSibling.dataset.action);
     if ([...el.options].some((o) => o.value === selected)) el.value = selected;
@@ -606,11 +652,31 @@ async function finishCrew(alive, world) {
     (id) => !labels.every((_, i) => typeof room.crew?.[id]?.['c' + i] === 'string'),
   );
   if (pending.length) {
+    if (room.ended && room.settings.firstHost && room.witness && host() && !sendingCrew) {
+      sendingCrew = true;
+      panel.textContent = 'Сверяем карты участников…';
+      try {
+        const data = {};
+        await Promise.all(
+          pending.flatMap((id) =>
+            labels.map(async (_, i) => {
+              const cat = 'c' + i;
+              if (!room.crew?.[id]?.[cat])
+                data['crew/' + id + '/' + cat] = await fm.pick(cat, room.count, id);
+            }),
+          ),
+        );
+        await fm.board.update(data);
+      } finally {
+        sendingCrew = false;
+      }
+      return;
+    }
     panel.textContent =
-      'Ждём карты экипажа · ' +
+      'Ждём подтверждения финала и карты участников · ' +
       pending.map((id) => room.players[id]).join(', ') +
       '. Если связь прервалась, вернитесь в комнату.';
-    if (pending.includes(fm.uid) && !sendingCrew) {
+    if (!room.settings.firstHost && pending.includes(fm.uid) && !sendingCrew) {
       sendingCrew = true;
       try {
         const cards = hand || (await Promise.all(labels.map((_, i) => fm.pick('c' + i, room.count))));
@@ -636,6 +702,12 @@ async function finishCrew(alive, world) {
     exiles = team(outside);
   const wild = { labels, bunkers: [], threats: discoveries.get('outside')?.threats || [] };
   const active = disasters.map(scenarioFor);
+  recordGame(world, alive, crew, exiles, wild, active[0]);
+  $('rematch').hidden = !host() || !room.ended;
+  $('rematch').onclick = () => {
+    if (confirm('Вернуть всех в лобби для новой раздачи? Итоги останутся в локальной истории.'))
+      run(() => fm.rematch(room));
+  };
   const others = scenarios.filter((s) => !active.includes(s));
   function outcome(s) {
     const r = assess(world, crew, s);

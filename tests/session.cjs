@@ -187,6 +187,7 @@ async function main() {
       }),
     );
     await a.getByText('3 / 16').waitFor();
+    await a.evaluate(() => fm.cleanup());
     const playQueue = async (round, useActions) => {
       const ids = await all((p) => p.evaluate(() => fm.uid));
       await a.waitForFunction((r) => room.step === r * 2, round);
@@ -397,8 +398,62 @@ async function main() {
       assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
     console.log('Voting and all ten outcomes identical on three clients');
+    await all((p) => p.waitForFunction(() => loadJournal().length === 1));
     if (process.env.GAME_URL) console.log('Completed test room', code);
-    else console.log('Emulator permission checks OK');
+    else {
+      await denied(b, 'board/host', bid);
+      await denied(b, 'board/match', 1);
+      await a.click('#rematch');
+      await all((p) =>
+        p.waitForFunction(
+          () => room.match === 1 && room.step == null && !hand && !room.votes && !room.ended,
+        ),
+      );
+      assert.equal(await a.innerText('#lobby-code'), code);
+      await a.click('#btn-start-game');
+      await all((p) => p.waitForFunction(() => hand && room.step === 0));
+      const second = await a.evaluate(() => hand);
+      await a.evaluate(() => fm.db.goOffline());
+      await b.waitForFunction(() => room.host !== room.settings.firstHost, null, { timeout: 17000 });
+      const owner = (await b.evaluate(() => host())) ? b : c;
+      const guest = owner === b ? c : b;
+      owner.on('dialog', (d) => d.accept());
+      await owner.locator('[data-door]').first().click();
+      await denied(owner, 'claims/' + aid + '/c0');
+      await owner.click('#skip-turn');
+      await guest.waitForFunction((id) => !!room.shown?.[id]?.c0, aid);
+      assert.equal(await guest.evaluate((id) => room.shown[id].c0, aid), second[0]);
+      await denied(owner, 'claims/' + aid + '/c1');
+      console.log('Rematch, automatic succession, offline mandatory reveal and privacy OK');
+      for (let i = 0; i <= 4; i++) {
+        await owner.waitForFunction((step) => room.step === step, i * 2);
+        if (i === 2) {
+          await owner.locator('[data-door]').first().click();
+          await owner.selectOption('#skip-category', 'c4');
+          await owner.click('#skip-turn');
+          await owner.waitForFunction(
+            () => !tableState(room).pending.length && currentTurn(room)?.index === 1,
+          );
+        }
+        await owner.click('#cut');
+      }
+      await owner.click('[data-vote="' + aid + '"]');
+      await guest.click('[data-vote="' + aid + '"]');
+      await owner.getByText('Голосов 2 / 3').waitFor();
+      await owner.click('#partial');
+      await guest.waitForFunction(() => !!room.ended && loadJournal().length === 2);
+      await a.evaluate(() => fm.db.goOnline());
+      await a.waitForFunction(() => loadJournal().length === 2);
+      await owner.click('#rematch');
+      await guest.waitForFunction(() => room.match === 2);
+      await owner.locator('#lobby-transfer summary').click();
+      await owner.selectOption('#lobby-transfer #successor', aid);
+      await owner.click('#lobby-transfer #transfer');
+      await a.waitForFunction(() => host());
+      console.log(
+        'Free reveal, early vote, partial tally, offline finale, history and manual transfer OK',
+      );
+    }
   } finally {
     await browser.close();
     assert.deepEqual(errors, [], 'Browser errors');

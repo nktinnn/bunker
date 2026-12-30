@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/svg+xml" href="./bunker.svg">
   <title>БУНКЕР — Игра выживания</title>
-  <link rel="stylesheet" href="css/styles.css?v=4">
+  <link rel="stylesheet" href="css/styles.css?v=5">
 </head>
 <body>
 <div id="offline" hidden>Нет соединения · восстанавливаем связь…</div>
@@ -49,6 +49,7 @@
   </div>
 
   <button class="btn-ghost" onclick="editDecks()">Редактор колод</button>
+  <details class="card" id="journal"><summary>История партий на этом устройстве</summary><div id="history-list"></div><button id="clear-history" class="btn-ghost">Очистить историю</button></details>
   <p id="connection" role="status">Подключение…</p>
   <p style="text-align:center; color:var(--ash); font-size:11px; font-style:italic">
     Постапокалиптическая игра на 3–16 игроков
@@ -75,7 +76,7 @@
 
   <div>
     <h3 style="margin-bottom:12px">Игроки в комнате</h3>
-    <div class="player-list" id="lobby-player-list"></div>
+    <div class="player-list" id="lobby-player-list"></div><div id="lobby-transfer"></div>
   </div>
 
   <!-- Settings — only visible to host -->
@@ -153,7 +154,8 @@
   </div>
 
   <div style="text-align:center;">
-    <button class="btn-ghost" onclick="leave()">Сыграть снова</button>
+    <button id="rematch" class="btn-primary" hidden>Реванш · вернуться в лобби</button>
+    <p id="again-info"></p><button class="btn-ghost" onclick="leave()">На главную</button>
   </div>
 </div>
 
@@ -168,13 +170,14 @@
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-database-compat.js"></script>
 
 <!-- Game modules -->
-<script src="vendor/qrcode.js?v=4"></script>
-<script src="js/scenarios.js?v=4"></script>
-<script src="js/game-engine.js?v=4"></script>
-<script src="js/firebase-manager.js?v=4"></script>
-<script src="js/table.js?v=4"></script>
-<script src="js/editor.js?v=4"></script>
-<script src="js/app.js?v=4"></script>
+<script src="vendor/qrcode.js?v=5"></script>
+<script src="js/scenarios.js?v=5"></script>
+<script src="js/game-engine.js?v=5"></script>
+<script src="js/firebase-manager.js?v=5"></script>
+<script src="js/table.js?v=5"></script>
+<script src="js/editor.js?v=5"></script>
+<script src="js/session.js?v=5"></script>
+<script src="js/app.js?v=5"></script>
 
 </body>
 </html>

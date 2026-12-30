@@ -197,10 +197,12 @@ function standings(room) {
     const votes = Object.entries(room.votes?.['r' + i] || {}).filter(
       ([id, target]) => electors.includes(id) && candidates.includes(target) && id !== target,
     );
-    const result = resolveVotes(votes.length === electors.length ? Object.fromEntries(votes) : {});
+    const accepted = votes.length === electors.length || (room.partial?.['r' + i] && votes.length > 0);
+    const result = resolveVotes(accepted ? Object.fromEntries(votes) : {});
     history.push({ ...result, index: i, day, repeat: !!runoff });
     const entry = history.at(-1);
-    if (schedule && votes.length !== electors.length) continue;
+    if (schedule && !accepted) continue;
+    entry.absent = electors.length - votes.length;
     if (schedule && result.tie) {
       const top = alive.filter((id) => result.counts[id] === Math.max(...Object.values(result.counts)));
       if (!runoff) {
@@ -230,11 +232,12 @@ function dayQueue(alive, settings, day) {
 }
 
 function playerOrder(room) {
+  const first = room.settings?.firstHost || room.host;
   return [
-    room.host,
+    first,
     ...Object.keys(room.players)
       .sort()
-      .filter((id) => id !== room.host),
+      .filter((id) => id !== first),
   ].filter((id) => room.players[id]);
 }
 
@@ -253,6 +256,7 @@ function makeQueue(alive, required = [], round = 0, free = true) {
   return queue;
 }
 function currentTurn(room) {
+  if (room.step % 2) return null;
   const round = 'r' + Math.floor(room.step / 2);
   const queue = room.queues?.[round];
   if (!queue) return null;
@@ -306,7 +310,9 @@ function tableState(room) {
       for (const id of ids) if (room.open?.['r' + i]?.[id]) rows[id]['c' + i] = [room.open['r' + i][id]];
     });
   }
-  const force = (id, cat) => {
+  const sources = {};
+  const force = (id, cat, event) => {
+    if (event) sources[id + '/' + cat] = { actor: event.id, key: event.key };
     forced[id].add(cat);
     const value = room.shown?.[id]?.[cat] ?? room.crew?.[id]?.[cat];
     if (!rows[id][cat] && value) rows[id][cat] = [value];
@@ -329,7 +335,10 @@ function tableState(room) {
       const id = move.id;
       if (!participants.includes(id) || move.key === 'pass') continue;
       if (move.key.startsWith('c')) {
-        rows[id][move.key] ??= [move.text];
+        if (move.skip) {
+          force(id, move.key);
+          log.push('Ведущий пропустил ход · ' + room.players[id] + ' · ' + labels[+move.key.slice(1)]);
+        } else rows[id][move.key] ??= [move.text];
         continue;
       }
       if (used[id].has(move.key)) continue;
@@ -342,12 +351,12 @@ function tableState(room) {
       if (type === 'steal') {
         const victim = move.target;
         if (!participants.includes(victim) || victim === id) continue;
-        force(id, cat);
-        force(victim, cat);
+        force(id, cat, move);
+        force(victim, cat, move);
         if (rows[id][cat] && rows[victim][cat]?.length) rows[id][cat].push(rows[victim][cat].pop());
         log.push(actor + 'кража багажа у ' + room.players[victim]);
       } else {
-        participants.forEach((uid) => force(uid, cat));
+        participants.forEach((uid) => force(uid, cat, move));
         if (type === 'shuffle') {
           const src = shuffleRow(participants, round + ':' + (move.at ?? i) + ':' + id);
           const old = src.map((uid) => rows[uid][cat]);
@@ -359,11 +368,11 @@ function tableState(room) {
     const out = history.find((entry) => entry.index === r)?.ejected;
     if (out) alive = alive.filter((id) => id !== out);
   }
-  // Wait for each affected owner to publish the original value before the next move.
+  // Wait for verified original values before applying the next move.
   const pending = ids.flatMap((id) =>
     [...forced[id]].filter((cat) => !room.shown?.[id]?.[cat]).map((cat) => ({ id, cat })),
   );
-  return { rows, used, log, pending };
+  return { rows, used, log, pending, sources };
 }
 
 if (typeof module !== 'undefined')

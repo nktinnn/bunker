@@ -28,6 +28,43 @@ class FirebaseManager {
     });
   }
 
+  async cleanup() {
+    const offset = (await this.db.ref('.info/serverTimeOffset').once('value')).val() || 0;
+    const expired = await this.db
+      .ref('expiry')
+      .orderByChild('at')
+      .endAt(Date.now() + offset - 86405000)
+      .limitToFirst(100)
+      .get();
+    for (const id of Object.keys(expired.val() || {})) {
+      const key = (
+        await this.db
+          .ref('purge/' + id)
+          .get()
+          .catch(() => null)
+      )?.val();
+      if (!key) continue;
+      try {
+        await this.db
+          .ref()
+          .update({ ['rooms/' + key]: null, ['expiry/' + id]: null, ['purge/' + id]: null });
+      } catch (e) {
+        if (e.code !== 'PERMISSION_DENIED') throw e;
+      }
+    }
+  }
+  async saveWithExpiry(ref, update, ended) {
+    const id = ended ? this.db.ref('expiry').push().key : this.latest.endId;
+    const changes = {};
+    if (id) {
+      changes['expiry/' + id] = ended ? { at: ended } : null;
+      changes['purge/' + id] = ended ? this.base.key : null;
+      if (ended) update.endId = id;
+    }
+    for (const [path, val] of Object.entries(update))
+      changes['rooms/' + this.base.key + '/' + (ref === this.board ? 'board/' : '') + path] = val;
+    return this.db.ref().update(changes);
+  }
   async enter(code, name, create, render, onError) {
     if (!/^[A-HJ-NP-Z2-9]{4}$/.test(code)) throw Error('Укажите код из 4 знаков');
     this.base = this.db.ref('rooms/' + code);
@@ -44,7 +81,10 @@ class FirebaseManager {
         ['names/n' + name.toLowerCase()]: this.uid,
         count: firebase.database.ServerValue.increment(1),
       };
-      if (create) change.host = this.uid;
+      if (create) {
+        change.host = this.uid;
+        change.control = true;
+      }
       try {
         await board.update(change);
       } catch (e) {
@@ -57,6 +97,18 @@ class FirebaseManager {
       }
     }
     localStorage.setItem('lastRoom', code);
+    const online = board.child('online/' + this.uid);
+    this.db.ref('.info/connected').on('value', async (snap) => {
+      if (!snap.val() || this.leaving) return;
+      const link = online.push();
+      this.link = link;
+      try {
+        await link.onDisconnect().remove();
+        if (!this.leaving) await link.set(true);
+      } catch (e) {
+        if (!this.leaving) onError(e);
+      }
+    });
     this.cleanupArmed = false;
     const watch = (value) => {
       const solo = value?.host === this.uid && value.count === 1 && value.step == null;
@@ -71,7 +123,12 @@ class FirebaseManager {
       }
       if (!solo && this.cleanupArmed) {
         this.cleanupArmed = false;
-        this.base.onDisconnect().cancel().catch(onError);
+        // Cancelling the parent disconnect also clears the presence removal.
+        this.base
+          .onDisconnect()
+          .cancel()
+          .then(() => this.link?.onDisconnect().remove())
+          .catch(onError);
       }
     };
     this.db.ref('.info/connected').on('value', (snap) => {
@@ -87,6 +144,23 @@ class FirebaseManager {
         if (this.leaving) return;
         watch(value);
         if (value && !this.ballotPending) render(value);
+        if (!value || value.online?.[value.host] || !value.online?.[this.uid] || !value.control) {
+          clearTimeout(this.succession);
+          this.succession = null;
+        } else if (!this.succession) {
+          this.succession = setTimeout(
+            async () => {
+              this.succession = null;
+              if (this.leaving || this.latest.online?.[this.latest.host]) return;
+              try {
+                await board.child('host').set(this.uid);
+              } catch (e) {
+                if (e.code !== 'PERMISSION_DENIED') onError(e);
+              }
+            },
+            8000 + Object.keys(value.players).sort().indexOf(this.uid) * 350,
+          );
+        }
       },
       (e) => {
         if (!this.leaving) onError(e);
@@ -105,6 +179,7 @@ class FirebaseManager {
           const name = room.players[this.uid];
           await this.board.update({
             ['players/' + this.uid]: null,
+            ['online/' + this.uid]: null,
             ['names/n' + name.toLowerCase()]: null,
             count: firebase.database.ServerValue.increment(-1),
           });
@@ -117,7 +192,29 @@ class FirebaseManager {
     }
   }
 
+  async rematch(room) {
+    const update = {
+      'board/match': (room.match || 0) + 1,
+      pool: null,
+      vault: null,
+      claims: null,
+      owners: null,
+    };
+    for (const field of Object.keys(room)) {
+      if (!['host', 'count', 'players', 'names', 'match', 'control', 'online'].includes(field))
+        update['board/' + field] = null;
+    }
+    await this.saveWithExpiry(this.base, update, null);
+  }
+  async skip(turn, key) {
+    const update = { ['moves/' + turn.round + '/' + turn.key]: { key, skip: true } };
+    if (key !== 'pass' && !this.latest.releases?.[turn.uid]?.[key])
+      update['releases/' + turn.uid + '/' + key] = { round: turn.round, turn: turn.key };
+    return this.updateBallot(update);
+  }
   async start(deal, room) {
+    deal.settings.firstHost = room.host;
+    deal.settings.bag = 'c' + deal.settings.labels.indexOf('Багаж');
     await this.base.update({
       pool: deal.pool,
       vault: deal.vault,
@@ -132,7 +229,8 @@ class FirebaseManager {
     if (this.ballotPending) return;
     this.ballotPending = true;
     try {
-      await this.board.update(update);
+      if (update.ended) await this.saveWithExpiry(this.board, update, update.ended);
+      else await this.board.update(update);
     } finally {
       this.ballotPending = false;
       if (this.latest) this.renderBoard(this.latest);
@@ -152,7 +250,7 @@ class FirebaseManager {
       },
     });
   }
-  async advance(room) {
+  async advance(room, force = false) {
     if (room.settings.schedule) {
       const current = standings(room),
         voting = room.step % 2 === 1;
@@ -161,11 +259,21 @@ class FirebaseManager {
       if (tableState(room).pending.length) throw Error('Дождитесь открытия карт');
       if (voting) {
         const votes = room.votes?.[key] || {};
-        if (!current.eligible.every((id) => current.candidates.includes(votes[id]) && votes[id] !== id))
+        if (force) {
+          if (!current.eligible.some((id) => current.candidates.includes(votes[id])))
+            throw Error('Нужен хотя бы один голос');
+          update['partial/' + key] = true;
+          room = { ...room, partial: { ...room.partial, [key]: true } };
+        } else if (
+          !current.eligible.every((id) => current.candidates.includes(votes[id]) && votes[id] !== id)
+        )
           throw Error('Дождитесь всех голосов');
         if (room.revisions?.[key]) update['confirmed/' + key] = room.revisions[key];
         update['draws/' + key] = firebase.database.ServerValue.TIMESTAMP;
-      } else if (!room.settings.schedule[current.day]) update.step++;
+      } else {
+        if (force) update['cut/' + key] = true;
+        if (!room.settings.schedule[current.day]) update.step++;
+      }
       const next = standings({ ...room, step: update.step });
       if (next.alive.length <= room.settings.seats)
         update.ended = firebase.database.ServerValue.TIMESTAMP;
@@ -225,16 +333,16 @@ class FirebaseManager {
     return this.board.update(update);
   }
 
-  // Claim a single opaque slot. Neither claims nor owners are publicly listed.
-  async pick(cat, count) {
-    const path = 'claims/' + this.uid + '/' + cat;
+  // Only the owner can claim a hidden card. The host can resolve a committed reveal.
+  async pick(cat, count, uid = this.uid) {
+    const path = 'claims/' + uid + '/' + cat;
     const claim = this.base.child(path);
     let slot = (await claim.get()).val();
     const remaining = Array.from({ length: count }, (_, i) => String(i));
     while (slot === null && remaining.length) {
       const candidate = remaining.splice(Math.floor(random() * remaining.length), 1)[0];
       try {
-        await this.base.update({ [path]: candidate, ['owners/' + cat + '/' + candidate]: this.uid });
+        await this.base.update({ [path]: candidate, ['owners/' + cat + '/' + candidate]: uid });
         slot = candidate;
       } catch (e) {
         if (e.code !== 'PERMISSION_DENIED') throw e;
@@ -246,7 +354,10 @@ class FirebaseManager {
   }
 
   vote(round, candidate) {
-    return this.updateBallot({ ['votes/r' + round + '/' + this.uid]: candidate });
+    const update = { ['votes/r' + round + '/' + this.uid]: candidate };
+    if (this.latest.settings.firstHost)
+      update['revisions/r' + round] = firebase.database.ServerValue.increment(1);
+    return this.updateBallot(update);
   }
 }
 const firebaseManager = new FirebaseManager();
