@@ -33,7 +33,8 @@ async function main() {
     if (process.env.FULL_ROOM) for (let i = 4; i <= 17; i++) names.push('Игрок ' + i);
     const pages = await Promise.all(
       names.map(async (name, i) => {
-        const p = await browser.newPage({ viewport: { width: i ? 375 : 1100, height: 850 } });
+        const context = await browser.newContext({ viewport: { width: i ? 375 : 1100, height: 850 } });
+        const p = await context.newPage();
         p.setDefaultTimeout(10000);
         p.on('pageerror', (err) => errors.push(err.message));
         p.on('console', (m) => {
@@ -96,7 +97,9 @@ async function main() {
         }),
       );
       await a.getByText('2 / 16').waitFor();
-      await Promise.all([b, c].map((p) => p.waitForSelector('#screen-lobby.active,#toast.error')));
+      await Promise.all(
+        [b, c].map((p) => p.waitForSelector('#screen-lobby.active,#join-message:visible')),
+      );
       const players = await Promise.all([b, c].map((p) => p.evaluate(() => !!room)));
       assert.equal(players.filter(Boolean).length, 1);
       const guest = players[0] ? b : c;
@@ -176,9 +179,25 @@ async function main() {
     console.log('Four character code and decoded QR invitation OK');
     await b.fill('#join-name', '  аНя ');
     await b.click('[onclick="joinRoom()"]');
-    await b.waitForSelector('#toast.error');
+    await b.waitForSelector('#join-message:visible');
     assert.equal(await b.evaluate(() => !!room), false);
-    console.log('Duplicate name denied');
+    assert.match(await b.innerText('#join-message'), /имя уже занято/);
+    assert.equal(await a.evaluate(() => room.players[room.host]), 'Аня');
+    assert.equal(await a.evaluate(() => room.count), 1);
+    if (!process.env.GAME_URL) {
+      const tab = await a.context().newPage();
+      await tab.goto(invite);
+      await tab.getByText('Связь установлена').waitFor();
+      await tab.fill('#join-name', 'Аня');
+      await tab.click('[onclick="joinRoom()"]');
+      await tab.getByText(/Этот браузер уже участвует/).waitFor();
+      await tab.close();
+      await b.fill('#join-code', 'AAAA' === code ? 'BBBB' : 'AAAA');
+      await b.click('[onclick="joinRoom()"]');
+      await b.getByText(/Комната не найдена/).waitFor();
+      await b.fill('#join-code', code);
+    }
+    console.log('Duplicate name denied, host name and count intact');
     await Promise.all(
       [b, c].map(async (p, i) => {
         await p.fill('#join-name', i ? 'Вера' : 'Борис');
@@ -187,6 +206,7 @@ async function main() {
       }),
     );
     await a.getByText('3 / 16').waitFor();
+    await all((p) => p.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth));
     await a.evaluate(() => fm.cleanup());
     const playQueue = async (round, useActions) => {
       const ids = await all((p) => p.evaluate(() => fm.uid));
@@ -204,13 +224,28 @@ async function main() {
             room.step === r * 2 && currentTurn(room)?.index === i && !tableState(room).pending.length,
           [round, i],
         );
-        await p.click(entry.must !== 'free' || i === 0 ? '#reveal' : '#pass');
+        assert.equal(await p.locator('#pass').count(), 0);
+        if (round === 1 && i === 0 && !process.env.FULL_ROOM) {
+          await denied(p, 'board/moves/r1/t0', { key: 'pass' });
+          await denied(p, 'board/moves/r1/t0', { key: 'c0', text: await p.evaluate(() => hand[0]) });
+        }
+        if (round === 1 && !process.env.FULL_ROOM) await p.selectOption('#choice', 'c2');
+        await p.click('#reveal');
       }
+      await all((q) => q.waitForFunction(() => !currentTurn(room)));
       if (useActions)
         for (const p of pages) {
           const type = await p.evaluate(() => actionInfo(specials.a0).type);
           if (type !== 'steal') await p.selectOption('.power select', type === 'shuffle' ? 'c0' : 'c5');
           await p.click('[data-action]');
+          const title = await p.evaluate(() => actionInfo(specials.a0).title);
+          await all((q) =>
+            q.waitForFunction(
+              (t) => document.getElementById('action-alerts').textContent.includes(t),
+              title,
+            ),
+          );
+
           await all((q) =>
             q.waitForFunction(
               (id) => !!room.events?.[id] && !tableState(room).pending.length,
@@ -233,7 +268,8 @@ async function main() {
       await last.fill('#join-name', names[16]);
       await last.fill('#join-code', code);
       await last.click('[onclick="joinRoom()"]');
-      await last.waitForSelector('#toast.error');
+      await last.waitForSelector('#join-message:visible');
+      assert.match(await last.innerText('#join-message'), /16 мест заняты/);
       assert.equal(await last.evaluate(() => !!room), false);
       assert.equal(await a.inputValue('#seats'), '8');
       await a.click('#btn-start-game');
@@ -315,10 +351,20 @@ async function main() {
     await denied(b, 'vault/d0');
     await denied(b, 'vault/outside');
     await denied(b, 'board/events/' + bid + '/a0', { text: 'Подмена', step: 0, target: 'c1', at: 1 });
+    if (process.env.SHOT) await a.screenshot({ path: '/private/tmp/table-v7.png', fullPage: true });
     await playQueue(0, true);
+    await all((p) => p.waitForFunction(() => document.querySelectorAll('.discovery span').length === 1));
     await denied(b, 'vault/d1');
+    await all((p) =>
+      p.waitForFunction(
+        () =>
+          document.querySelectorAll('.effects p').length === 3 &&
+          !document.querySelector('#action-alerts').textContent.includes('Подмена'),
+      ),
+    );
     await a.click('#advance');
     await playQueue(1, false);
+    if (process.env.SHOT) await b.screenshot({ path: '/private/tmp/mobile-v7.png', fullPage: true });
     const ids = [aid, bid, cid];
     const rows = await a.evaluate(() => tableState(room).rows);
     assert.equal(Object.values(rows).flatMap((r) => r.c4 || []).length, 3 - 1);

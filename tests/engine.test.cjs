@@ -121,15 +121,20 @@ test('round schedule and capacities cover every room size', () => {
     }
   }
 });
-test('sector door contents are separate from the public board; required laps are split', () => {
+test('sector door contents are separate from the public board; only profession is mandatory', () => {
   const { vault, settings } = distributeCards(require('../docs/data/cards/sector-13.json'), 3, 1);
   assert.equal(settings.seats, 2);
   assert.equal(settings.threats, undefined);
   assert.equal(JSON.parse(vault.outside).threats.length, 2);
-  assert.equal(JSON.parse(vault.d0).facilities.length, 1);
+  for (const key of settings.schedule.keys()) {
+    const door = JSON.parse(vault['d' + key]);
+    assert.equal(door.facilities.length + door.threats.length, 1);
+  }
+  assert.deepEqual(settings.required, ['c0']);
   const ids = ['a', 'b', 'c'];
   assert.equal(dayQueue(ids, settings, 0).last, 't2');
-  assert.equal(dayQueue(ids, settings, 1).last, 't5');
+  assert.equal(dayQueue(ids, settings, 1).last, 't2');
+  assert.equal(dayQueue(ids, settings, 1).t0.must, 'free');
   assert.equal(dayQueue(ids, settings, 2).t0.must, 'free');
 });
 test('runoff restricts targets, resolves repeated ties and separates camps', () => {
@@ -149,4 +154,24 @@ test('runoff restricts targets, resolves repeated ties and separates camps', () 
   assert.equal(standings(room).eligible.length, 4);
   room.settings.mode = 'classic';
   assert.equal(standings(room).eligible.length, 3);
+});
+
+test('archive starts with profession even when age comes first, single and paired exploration', () => {
+  const deck = require('../docs/data/cards/archive.json');
+  const { settings } = distributeCards(deck, 4, 2);
+  assert.deepEqual(settings.required, ['c2']);
+  for (const exploration of ['bunker', 'pair']) {
+    const { vault } = distributeCards(
+      require('../docs/data/cards/cards.json'),
+      4,
+      2,
+      'camps',
+      exploration,
+    );
+    for (const key of Object.keys(vault).filter((k) => k !== 'outside')) {
+      const door = JSON.parse(vault[key]);
+      assert.equal(door.facilities.length, 1);
+      assert.equal(door.threats.length, exploration === 'pair' ? 1 : 0);
+    }
+  }
 });

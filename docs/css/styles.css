@@ -757,3 +757,62 @@ body::before {display:none}
 #mode-info, #schedule, #mandatory-info { grid-column: 1 / -1; margin: 0; line-height: 1.5; }
 #schedule { color: #fadc75; font-weight: 700; }
 .turns [data-door] { width: auto; flex: 1 1 100px; min-height: 64px; }
+
+/* Lobby, task panel and event feed */
+#screen-home .card-elevated, #lobby-code-section {background:linear-gradient(130deg,#372f1e,#1e2025);border:1px solid #b89a48;border-radius:16px;padding:22px}
+#screen-home .card {background:#162739;border-color:#487797;border-radius:16px}
+#screen-home .card h3,#screen-lobby .card h3 {color:#abdfff}
+#screen-home .card-elevated h3 {color:#ffdc7f}
+#screen-home #journal {background:transparent;border:0;border-top:1px solid var(--border);border-radius:0;padding:16px 0}
+#join-message {margin-top:14px;padding:12px;background:#492229;border-left:4px solid #ff9485;color:#ffdfd6;font:600 15px/1.5 system-ui,sans-serif}
+#lobby-player-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
+#lobby-player-list .player {background:#152e2d;border-color:#77e6c1;border-radius:5px;font:600 16px/1.6 system-ui,sans-serif}
+#host-controls .card {background:#162335;border-color:#425a77}
+.doors-setting {grid-column:1/-1}
+#screen-game {font:16px/1.5 system-ui,sans-serif}
+#screen-game .status-bar {border:none;border-bottom:1px solid #49566b;background:transparent;padding:6px 0 16px}
+#status-phase {background:#d4e5ff;color:#152341;padding:4px 12px;border-radius:20px;font-weight:700}
+#screen-game .command {background:linear-gradient(110deg,#31313a,#202431);border:1px solid #626b81;border-left:6px solid #becdeb}
+#screen-game .command.your-turn {background:linear-gradient(115deg,#493718,#272625);border-color:#f5c24d}
+#screen-game .command.ballot {background:linear-gradient(120deg,#451f2c,#261c28);border-color:#ff898c}
+#screen-game .command h2 {color:#fff6e2}
+.management {border-top:1px dashed #ffffff47;padding-top:12px;display:grid;gap:10px}
+.management h3,.round-plan {font-size:13px;color:#c6cede;letter-spacing:.04em}
+#screen-game .management button {padding:11px 14px;text-transform:none;font:600 14px/1.3 system-ui,sans-serif;letter-spacing:0}
+#screen-game .command p, #screen-game .command summary {font-size:15px}
+.power-zone {padding:18px;border-radius:14px;background:linear-gradient(110deg,#422d68,#211b34);border:1px solid #a477ec}
+.power-zone h3,.effects summary {color:#e6d3ff}
+.power-zone>p {font-size:14px;color:#ddd0ee}
+.power-zone .power {padding:12px 0 0;background:none;border:0}
+#game-phase-content .power b {color:#fff;font-size:20px}
+.power .btn-primary {background:#dfc4ff;color:#221539}
+#game-phase-content .effects {background:none;border:0;padding:0 6px}
+.effects p {padding:9px 0;border-bottom:1px solid #445}
+.private-hand {padding:16px;border:1px solid #469885;background:#112e2c;border-radius:10px}
+.private-hand summary {color:#96ffe5;font-weight:700}
+.world {background:#15263a;border-top:4px solid #76b8f5;border-radius:6px 6px 14px 14px;padding:18px;overflow-wrap:anywhere}
+.world h3,.world summary {color:#9ed6ff}
+.world h2 {margin-top:12px;font-size:clamp(18px,3vw,24px)}
+.roster-title {display:flex;align-items:center;gap:16px;color:#f8e9ba;margin:16px 0 4px}
+.roster-title::after {content:"";flex:1;height:1px;background:#776849}
+.discovery {display:grid;gap:4px;font-weight:600}
+.discovery span {background:#133d32;color:#a6f6c7;border-radius:6px;padding:8px 12px}
+.discovery .risk {background:#4b2224;color:#ffbeac}
+#action-alerts {position:fixed;top:max(env(safe-area-inset-top),14px);left:50%;transform:translateX(-50%);width:min(94vw,480px);pointer-events:none;z-index:2000;display:grid;gap:8px;max-height:34vh;overflow:hidden;grid-auto-rows:max-content}
+#action-alerts div {background:#efddff;color:#27113e;border:2px solid #bd89ff;box-shadow:0 10px 24px #0007;border-radius:14px;padding:12px 18px;font:650 16px/1.45 system-ui,sans-serif;overflow-wrap:anywhere;max-height:22vh;overflow:hidden}
+#action-alerts strong {display:block;color:#661ba4;text-transform:uppercase;letter-spacing:.1em;font-size:12px}
+@media(min-width:860px){
+ #screen-game .management {grid-template-columns:auto minmax(0,1fr) auto;align-items:center}
+ .management .pick {flex-wrap:nowrap}
+ .management button {max-width:245px}
+ #screen-game .power-zone {display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px}
+ .power-zone .power {grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:0 20px}
+ .power .pick {grid-column:2;grid-row:1/3}
+}
+@media(max-width:640px){
+ .power-zone,.world,.private-hand {padding:12px}
+ .doors-setting {min-width:0}
+ #action-alerts {top:auto;bottom:max(14px,env(safe-area-inset-bottom))}
+ #action-alerts div {font-size:14px;padding:9px 14px}
+ #action-alerts div:nth-child(n+3) {display:none}
+}

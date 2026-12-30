@@ -22,12 +22,18 @@ const selected = () => decks[+$('deck').value];
 const escapeHTML = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
+function explainError(e) {
+  if (isPermissionError(e))
+    return 'Не удалось подтвердить доступ. Проверьте код и подключение. Если вы уже играли, вернитесь из того же браузера.';
+  if (/network|offline|unavailable|disconnected|failed to fetch/i.test(e.code + ' ' + e.message))
+    return 'Связь с сервером прервалась. Проверьте интернет и повторите попытку.';
+  if (e.code?.startsWith('auth/'))
+    return 'Не удалось войти в Firebase. Разрешите хранение данных сайта и обновите страницу.';
+  return e.message;
+}
 function error(e) {
   console.error(e);
-  showToast(
-    e.code === 'PERMISSION_DENIED' ? 'Доступ закрыт. Проверьте код и стадию игры.' : e.message,
-    'error',
-  );
+  showToast(explainError(e), 'error');
 }
 async function run(action) {
   try {
@@ -76,7 +82,7 @@ async function init() {
   }
 }
 init().catch((e) => {
-  $('connection').textContent = e.message;
+  $('connection').textContent = explainError(e);
   error(e);
 });
 
@@ -102,6 +108,7 @@ async function enter(key, name, create, retries = 4) {
   if (entering) return;
   if (!ready) return showToast($('connection').textContent, 'error');
   if (create && !name) return showToast('Введите имя', 'error');
+  $('join-message').hidden = true;
   entering = true;
   code = key;
   try {
@@ -109,6 +116,17 @@ async function enter(key, name, create, retries = 4) {
   } catch (e) {
     entering = false;
     if (create && e.collision && retries > 0) return enter(generateRoomCode(), name, true, retries - 1);
+    if (!create) {
+      $('join-message').textContent = explainError(e);
+      $('join-message').hidden = false;
+      if (e.resume) {
+        $('resume').hidden = false;
+        $('resume').textContent = 'Вернуться · ' + key;
+        $('resume').onclick = () => enter(key, '', false);
+      }
+      $('join-message').scrollIntoView({ block: 'nearest' });
+      return;
+    }
     error(e);
   }
 }
@@ -182,16 +200,14 @@ function lobby() {
       ? 'Закрыть пустую комнату'
       : 'На главную · сохранить комнату'
     : 'Выйти из лобби';
-  const required = selected().categories.filter(
-    (c) =>
-      c.enabled &&
-      c.kind === 'trait' &&
-      (c.required ?? ['Профессия', 'Пол', 'Гендер', 'Возраст'].includes(c.name)),
+  const profession = selected().categories.some(
+    (c) => c.enabled && c.kind === 'trait' && isProfession(c.name),
   );
   $('mandatory-info').textContent =
-    'Обязательные круги · ' +
-    (required.map((c) => c.name).join(', ') || 'нет') +
-    '. Затем свободный ход каждого игрока.';
+    (profession
+      ? 'В первом раунде все открывают профессию. Дальше'
+      : 'Профессия отключена. Каждый ход') +
+    ' выбирайте одну закрытую характеристику. Пропуск доступен только ведущему.';
   $('btn-start-game').disabled = room.count < 3;
   $('start-hint').textContent = room.count < 3 ? 'Ждём ещё игроков. Минимум трое.' : '';
   const short = selected().categories.filter(
@@ -204,7 +220,13 @@ function lobby() {
 
 function startGame() {
   run(async () => {
-    const deal = distributeCards(selected(), room.count, $('seats').valueAsNumber, $('mode').value);
+    const deal = distributeCards(
+      selected(),
+      room.count,
+      $('seats').valueAsNumber,
+      $('mode').value,
+      $('exploration').value,
+    );
     await fm.start(deal, room);
   });
 }
@@ -239,6 +261,33 @@ function environment() {
     threats: room.ended && threats.length ? [threats[room.ended % threats.length]] : threats,
   };
 }
+const announced = new Map();
+function announceActions(state, initial) {
+  // Drop speculative events rolled back by Firebase so a later valid action still appears.
+  for (const [key, note] of announced) {
+    if (!state.notices[key]) {
+      note?.remove();
+      announced.delete(key);
+    }
+  }
+  for (const [key, text] of Object.entries(state.notices)) {
+    if (announced.has(key)) continue;
+    if (initial) {
+      announced.set(key, null);
+      continue;
+    }
+    const note = document.createElement('div'),
+      label = document.createElement('strong');
+    label.textContent = '⚡ Спецдействие';
+    note.append(label, document.createTextNode(text));
+    announced.set(key, note);
+    $('action-alerts').prepend(note);
+    setTimeout(() => {
+      note.remove();
+      if (announced.get(key) === note) announced.set(key, null);
+    }, 6500);
+  }
+}
 function render(value) {
   const previousRoom = room;
   room = value;
@@ -247,6 +296,8 @@ function render(value) {
     hand = specials = null;
     drawing = false;
     discoveries.clear();
+    announced.clear();
+    $('action-alerts').replaceChildren();
     $('outcome').replaceChildren();
     $('game-phase-content').replaceChildren();
     $('rematch').hidden = true;
@@ -257,6 +308,8 @@ function render(value) {
     return;
   }
 
+  const state = tableState(room);
+  announceActions(state, !previousRoom);
   const { alive, history, day, eligible, candidates, runoff, done } = standings(room);
   const { schedule, mode } = room.settings;
   const dual = mode === 'camps';
@@ -345,7 +398,6 @@ function render(value) {
     run(() => fm.board.child('queues/' + key).set(makeQueue(alive, [], round)));
     return;
   }
-  const state = tableState(room);
   // Keep buttons under the pointer while votes arrive from other clients.
   if (
     voting &&
@@ -384,7 +436,16 @@ function render(value) {
   const isMine = turn?.uid === fm.uid;
   const required = turn && turn.must !== 'free';
   const need = required ? +turn.must.slice(1) : null;
-  let html = '<section class="card command">';
+  let html = '<section class="card command ' + (voting ? 'ballot' : isMine ? 'your-turn' : '') + '">';
+  const door = discoveries.get(room.picks?.[key]);
+  if (door)
+    html +=
+      '<div class="discovery">' +
+      [
+        ...door.facilities.map((text) => '<span>Оборудование · ' + escapeHTML(text) + '</span>'),
+        ...door.threats.map((text) => '<span class="risk">Угроза · ' + escapeHTML(text) + '</span>'),
+      ].join('') +
+      '</div>';
   if (!voting) {
     if (turn && room.settings.research && !room.picks?.[key]) {
       $('status-phase').textContent = 'Исследование';
@@ -468,12 +529,15 @@ function render(value) {
   }
   if (!schedule && alive.length === 2) html += '<p>Решающий голос также у ' + name(eligible[2]) + '</p>';
   if (!eligible.includes(fm.uid)) html += '<p>Вы выбыли и наблюдаете за игрой</p>';
-  if (!state.pending.length) html += hostCommands(turn, rows, key, day, voting);
+  if (!state.pending.length) {
+    const controls = hostCommands(turn, rows, key, day, voting);
+    if (controls) html += '<div class="management"><h3>Ведущий</h3>' + controls + '</div>';
+  }
   html += transferPanel();
   html += '</section>';
   if (schedule) {
     html +=
-      '<p>' +
+      '<p class="round-plan">' +
       (dual
         ? 'Два лагеря · изгнанные голосуют и играют спецдействия'
         : 'Классика · изгнанные наблюдают') +
@@ -492,17 +556,21 @@ function render(value) {
       const powers = powerMenu(room, state, eligible, fm.uid, specials);
       if (powers)
         html +=
-          '<section class="card"><h3>Спецдействия · в любой момент, без потери хода</h3>' +
+          '<section class="power-zone"><h3>⚡ Спецдействия</h3><p>В любой момент, без потери хода</p>' +
           powers +
           '</section>';
     }
   }
   if (state.log.length)
     html +=
-      '<div class="effects">' + state.log.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') + '</div>';
+      '<details class="effects"><summary>Журнал действий · ' +
+      state.log.length +
+      '</summary>' +
+      state.log.map((t) => '<p>' + escapeHTML(t) + '</p>').join('') +
+      '</details>';
   if (history.length) html += '<details><summary>Итоги голосований</summary>' + log + '</details>';
   html +=
-    '<details class="card"><summary>Мои карты · только для меня</summary><div class="tiles">' +
+    '<details class="private-hand"><summary>Мои карты · только для меня</summary><div class="tiles">' +
     labels.map((l, i) => tile(l, rows[fm.uid]['c' + i] ?? [hand[i]], i)).join('') +
     '</div>' +
     Object.entries(specials)
@@ -517,13 +585,14 @@ function render(value) {
       .join('') +
     '</details>';
   html +=
-    '<section class="card">' +
+    '<section class="world"><h3>Условия выживания</h3>' +
     briefing(world) +
     (schedule && world.threats.length
       ? '<p>В финале сработает одна случайная угроза из открытых.</p>'
       : '') +
     worldCards(world) +
     '</section>';
+  html += '<h3 class="roster-title">Игроки · ' + alive.length + ' в отборе</h3>';
   for (const id of [...alive, ...playerOrder(room).filter((uid) => !alive.includes(uid))]) {
     const out = !alive.includes(id);
     html +=
@@ -589,7 +658,7 @@ function render(value) {
         const cat = required ? turn.must : $('choice').value;
         return fm.move(turn, cat, hand[+cat.slice(1)]);
       });
-  if ($('pass')) $('pass').onclick = () => run(() => fm.move(turn, 'pass'));
+
   content.querySelectorAll('[data-action]').forEach((button) => {
     const action = button.dataset.action;
     button.onclick = () =>

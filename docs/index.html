@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/svg+xml" href="./bunker.svg">
   <title>БУНКЕР — Игра выживания</title>
-  <link rel="stylesheet" href="css/styles.css?v=5">
+  <link rel="stylesheet" href="css/styles.css?v=7">
 </head>
 <body>
 <div id="offline" hidden>Нет соединения · восстанавливаем связь…</div>
@@ -46,6 +46,7 @@
         oninput="this.value=this.value.toUpperCase()">
     </div>
     <button class="btn-ghost w-full" onclick="joinRoom()">Войти в комнату</button>
+    <p id="join-message" role="alert" hidden></p>
   </div>
 
   <button class="btn-ghost" onclick="editDecks()">Редактор колод</button>
@@ -88,6 +89,7 @@
       <div class="grid-2">
         <label>Мест в убежище<input id="seats" type="number" value="2" min="1" max="15"></label>
         <label>Режим<select id="mode"><option value="camps">Два лагеря</option><option value="classic">Классика</option></select></label>
+        <label class="doors-setting">За дверью с первого раунда<select id="exploration"><option value="single">Одна случайная карта · угроза или оборудование</option><option value="bunker">Базовый вариант · только оборудование</option><option value="pair">Альфа · оборудование и угроза</option></select></label>
         <p id="mode-info"></p><p id="schedule"></p><p id="mandatory-info"></p>
       </div>
       <p id="deck-info"></p>
@@ -160,6 +162,7 @@
 </div>
 
 <!-- ── TOAST ─────────────────────────────────────── -->
+<aside id="action-alerts" role="status" aria-live="polite"></aside>
 <div id="toast"></div>
 
 <!-- ── SCRIPTS ────────────────────────────────────── -->
@@ -170,14 +173,14 @@
 <script src="https://www.gstatic.com/firebasejs/11.10.0/firebase-database-compat.js"></script>
 
 <!-- Game modules -->
-<script src="vendor/qrcode.js?v=5"></script>
-<script src="js/scenarios.js?v=5"></script>
-<script src="js/game-engine.js?v=5"></script>
-<script src="js/firebase-manager.js?v=6"></script>
-<script src="js/table.js?v=5"></script>
-<script src="js/editor.js?v=5"></script>
-<script src="js/session.js?v=6"></script>
-<script src="js/app.js?v=5"></script>
+<script src="vendor/qrcode.js?v=7"></script>
+<script src="js/scenarios.js?v=7"></script>
+<script src="js/game-engine.js?v=7"></script>
+<script src="js/firebase-manager.js?v=7"></script>
+<script src="js/table.js?v=7"></script>
+<script src="js/editor.js?v=7"></script>
+<script src="js/session.js?v=7"></script>
+<script src="js/app.js?v=7"></script>
 
 </body>
 </html>

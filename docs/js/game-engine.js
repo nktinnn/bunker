@@ -89,7 +89,31 @@ function scheduleFor(count, seats) {
   return plan;
 }
 
-function distributeCards(deck, count, seats, mode = 'camps') {
+function isProfession(name) {
+  return name.trim().toLowerCase() === 'профессия';
+}
+
+// Draw the type first so a large custom category cannot crowd out the other type.
+function fillDoors(categories, doors, outside, mode, exploration) {
+  const groups = { facility: [], threat: [] };
+  for (const c of categories) groups[c.kind].push(...c.cards);
+  const kinds = Object.keys(groups).filter((k) => groups[k].some((c) => c.weight > 0));
+  const plan = doors.map(() => {
+    if (exploration === 'pair' || kinds.length < 2) return kinds;
+    if (exploration === 'bunker') return ['facility'];
+    return [kinds[Math.floor(random() * kinds.length)]];
+  });
+  for (const kind of kinds) {
+    const targets = doors.filter((d, i) => plan[i].includes(kind));
+    const key = kind === 'threat' ? 'threats' : 'facilities';
+    if (mode === 'camps' && kind === 'threat') targets.push(outside, outside);
+    if (!targets.length) continue;
+    const cards = draw({ name: kind, cards: groups[kind] }, targets.length);
+    targets.forEach((target, i) => target[key].push(cards[i]));
+  }
+}
+
+function distributeCards(deck, count, seats, mode = 'camps', exploration = 'single') {
   if (
     !Number.isInteger(count) ||
     count < 3 ||
@@ -103,6 +127,7 @@ function distributeCards(deck, count, seats, mode = 'camps') {
   const schedule = scheduleFor(count, seats);
   const doors = Array.from(schedule, () => ({ facilities: [], threats: [] }));
   const outside = { threats: [] };
+  const environmentCards = [];
   const pool = {},
     labels = [],
     required = [],
@@ -131,15 +156,13 @@ function distributeCards(deck, count, seats, mode = 'camps') {
       }
       pool[key] = draw({ ...cat, cards }, count);
     } else if (cat.kind === 'trait') {
-      if (cat.required ?? ['Профессия', 'Пол', 'Гендер', 'Возраст'].includes(cat.name))
-        required.push('c' + labels.length);
+      if (!required.length && isProfession(cat.name)) required.push('c' + labels.length);
       pool['c' + labels.length] = draw(cat, count);
       labels.push(cat.name);
     } else if (['threat', 'facility'].includes(cat.kind)) {
-      const threat = cat.kind === 'threat';
-      const cards = draw(cat, doors.length + (threat && mode === 'camps' ? 2 : 0));
-      doors.forEach((door, i) => door[threat ? 'threats' : 'facilities'].push(cards[i]));
-      if (threat) outside.threats.push(...cards.slice(doors.length));
+      if (!cat.cards.some((c) => c.weight > 0))
+        throw Error('Нет карт с положительным весом — ' + cat.name);
+      environmentCards.push(cat);
     } else {
       const chosen = draw(cat, 1)[0];
 
@@ -147,6 +170,7 @@ function distributeCards(deck, count, seats, mode = 'camps') {
       else bunkers.push(chosen);
     }
   }
+  fillDoors(environmentCards, doors, outside, mode, exploration);
   if (!labels.length) throw Error('Включите хотя бы одну характеристику');
   return {
     pool,
@@ -160,6 +184,8 @@ function distributeCards(deck, count, seats, mode = 'camps') {
       required,
       schedule,
       mode,
+      exploration,
+      strictTurns: true,
       research: !!(doors[0].facilities.length || doors[0].threats.length),
       disasters,
       bunkers,
@@ -227,7 +253,7 @@ function standings(room) {
 
 function dayQueue(alive, settings, day) {
   const required = settings.required || [];
-  const lap = day === 0 ? required.slice(0, 1) : day === 1 ? required.slice(1) : [];
+  const lap = day === 0 ? required.slice(0, 1) : [];
   return makeQueue(alive, lap, day, !lap.length);
 }
 
@@ -298,6 +324,7 @@ function tableState(room) {
     rows = {},
     forced = {},
     used = {},
+    notices = {},
     log = [];
   for (const id of ids) {
     rows[id] = {};
@@ -354,7 +381,7 @@ function tableState(room) {
         force(id, cat, move);
         force(victim, cat, move);
         if (rows[id][cat] && rows[victim][cat]?.length) rows[id][cat].push(rows[victim][cat].pop());
-        log.push(actor + 'кража багажа у ' + room.players[victim]);
+        log.push(actor + 'украден багаж у ' + room.players[victim]);
       } else {
         participants.forEach((uid) => force(uid, cat, move));
         if (type === 'shuffle') {
@@ -364,6 +391,7 @@ function tableState(room) {
         }
         log.push(actor + (type === 'shuffle' ? 'перемешано' : 'открыто') + ' · ' + label);
       }
+      if (move.at) notices[id + '/' + move.key] = log.at(-1);
     }
     const out = history.find((entry) => entry.index === r)?.ejected;
     if (out) alive = alive.filter((id) => id !== out);
@@ -372,7 +400,7 @@ function tableState(room) {
   const pending = ids.flatMap((id) =>
     [...forced[id]].filter((cat) => !room.shown?.[id]?.[cat]).map((cat) => ({ id, cat })),
   );
-  return { rows, used, log, pending, sources };
+  return { rows, used, log, pending, sources, notices };
 }
 
 if (typeof module !== 'undefined')

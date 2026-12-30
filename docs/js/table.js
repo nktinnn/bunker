@@ -67,14 +67,16 @@ function choiceMenu(room, state, alive, uid, hand, specials) {
       ? []
       : ['<option value="c' + i + '">' + escapeHTML(label + ' · ' + hand[i]) + '</option>'],
   );
-  let html = '<p>Можно открыть одну карту или пропустить ход.</p>';
+  let html = hidden.length
+    ? '<p>Выберите одну закрытую характеристику.</p>'
+    : '<p>Все характеристики открыты. Ведущий может передать ход дальше.</p>';
   if (hidden.length)
     html +=
       '<div class="pick"><select id="choice" aria-label="Что открыть">' +
       hidden.join('') +
       '</select><button class="btn-primary" id="reveal">Открыть</button></div>';
   if (!room.settings.schedule) html += powerMenu(room, state, alive, uid, specials);
-  return html + '<button id="pass" class="btn-ghost">Пропустить ход</button>';
+  return html;
 }
 
 function powerMenu(room, state, alive, uid, specials) {

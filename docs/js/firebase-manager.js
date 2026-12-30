@@ -1,3 +1,8 @@
+function isPermissionError(e) {
+  return /permission[ _-]?denied|access[ _-]?denied|insufficient permissions/i.test(
+    String(e?.code) + ' ' + String(e?.message),
+  );
+}
 const hostGraceMs = 3 * 60 * 1000;
 class FirebaseManager {
   async init() {
@@ -69,6 +74,29 @@ class FirebaseManager {
       changes['rooms/' + this.base.key + '/' + (ref === this.board ? 'board/' : '') + path] = val;
     return this.db.ref().update(changes);
   }
+  async explainRefusal(board, name) {
+    const [count, step] = await Promise.all(
+      ['count', 'step'].map((k) =>
+        board
+          .child(k)
+          .get()
+          .then((s) => s.val()),
+      ),
+    );
+    if (!count) return 'Комната не найдена. Проверьте код или попросите новую ссылку у ведущего.';
+    if (step != null)
+      return 'Партия уже началась или завершена. Вернуться можно из того же браузера, где вы играли.';
+    if (count >= 16) return 'Все 16 мест заняты. Попросите ведущего освободить место.';
+    // Firebase allows a nonmember to verify that an exact name is free, never to read the owner.
+    try {
+      await board.child('names/n' + name.toLowerCase()).get();
+    } catch (e) {
+      if (isPermissionError(e)) return 'Это имя уже занято в комнате. Выберите другое имя.';
+      throw e;
+    }
+    return '';
+  }
+
   async enter(code, name, create, render, onError) {
     if (!/^[A-HJ-NP-Z2-9]{4}$/.test(code)) throw Error('Укажите код из 4 знаков');
     this.base = this.db.ref('rooms/' + code);
@@ -76,7 +104,17 @@ class FirebaseManager {
     this.board = board;
     name = name.normalize('NFKC').trim().replace(/\s+/gu, ' ');
     const member = board.child('players/' + this.uid);
-    if (create || !(await member.get()).exists()) {
+    const existing = create ? null : (await member.get()).val();
+    if (existing && name) {
+      const e = Error(
+        'Этот браузер уже участвует под именем «' +
+          existing +
+          '». Нажмите «Вернуться» или откройте игру в другом профиле для второго игрока.',
+      );
+      e.resume = true;
+      throw e;
+    }
+    if (!existing) {
       if (!name) throw Error('Введите имя');
       if (!/^[a-zа-яё0-9 _-]{1,20}$/iu.test(name))
         throw Error('Для имени используйте буквы, цифры, пробел, дефис или подчёркивание');
@@ -89,15 +127,25 @@ class FirebaseManager {
         change.host = this.uid;
         change.control = true;
       }
-      try {
-        await board.update(change);
-      } catch (e) {
-        if (e.code !== 'PERMISSION_DENIED') throw e;
-        if (create) {
-          e.collision = true;
-          throw e;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await board.update(change);
+          break;
+        } catch (e) {
+          if (!isPermissionError(e)) throw e;
+          if (create) {
+            e.collision = true;
+            throw e;
+          }
+          const reason = await this.explainRefusal(board, name);
+          if (reason) throw Error(reason);
+          if (attempt)
+            throw Error(
+              'Не удалось подтвердить вход. Обновите страницу и повторите попытку в том же браузере.',
+            );
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          if ((await member.get()).exists()) break;
         }
-        throw Error('Имя занято или вход закрыт. Проверьте код и выберите другое имя.');
       }
     }
     localStorage.setItem('lastRoom', code);
@@ -369,6 +417,8 @@ class FirebaseManager {
     if (text !== undefined) move.text = text;
     if (target !== undefined) move.target = target;
     const update = { ['moves/' + turn.round + '/' + turn.key]: move };
+    if (this.latest.settings.strictTurns && key.startsWith('c'))
+      update['revealed/' + this.uid + '/' + key] = turn.key;
     if (key.startsWith('a')) update['used/' + this.uid + '/' + key] = turn.round + '_' + turn.key;
     return this.board.update(update);
   }

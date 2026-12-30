@@ -10,7 +10,7 @@ const builtins = ['cards', 'archive', 'sector-13'];
 async function loadDecks() {
   decks = await Promise.all(
     builtins.map(async (file) =>
-      validateDeck(await (await fetch('./data/cards/' + file + '.json?v=4')).json()),
+      validateDeck(await (await fetch('./data/cards/' + file + '.json?v=7')).json()),
     ),
   );
   try {
@@ -54,7 +54,7 @@ function category(index) {
     <select aria-label="Назначение" id="kind"><option value="trait">Карта игрока</option>
     <option value="action">Спецдействие</option><option value="disaster">Катастрофа</option><option value="bunker">Убежище</option><option value="threat">Угроза</option><option value="facility">Карта бункера</option></select>
     <button class="btn-danger" id="remove-cat">Удалить категорию</button></div>
-    <label id="mandatory"><input id="required" type="checkbox"> Обязательно раскрыть до свободных ходов</label>
+    <p id="mandatory">В первом раунде открывается «Профессия». Остальные характеристики игрок выбирает сам.</p>
     <p id="category-rule"></p><p>Для ручного выбора ресурсов добавьте в конец карты, например, [Вода, Ремонт]. Возможные ресурсы — Пища, Вода, Энергия, Медицина, Ремонт, Связь, Разведка, Организация. Без скобок действуют ключевые слова.</p>
     <p>Вес 0 исключает карту. При весе 2 шанс на первом вытягивании вдвое выше, чем при 1. Карты выбираются без повторов до исчерпания набора.</p>
     <div class="edit-line"><span>Текст карты</span><span>Вес</span></div>
@@ -69,8 +69,6 @@ function category(index) {
   $('enabled').onchange = (e) => (c.enabled = e.target.checked);
   $('kind').value = c.kind;
   $('mandatory').hidden = c.kind !== 'trait';
-  $('required').checked = c.required ?? ['Профессия', 'Пол', 'Гендер', 'Возраст'].includes(c.name);
-  $('required').onchange = (e) => (c.required = e.target.checked);
   $('kind').onchange = (e) => {
     c.kind = e.target.value;
     category(index);
