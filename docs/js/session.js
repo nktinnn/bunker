@@ -67,7 +67,13 @@ function transferPanel() {
   const status =
     '<p>Ведущий · ' +
     escapeHTML(room.players[room.host]) +
-    (room.online?.[room.host] ? '' : ' · нет связи, ожидаем смену ведущего') +
+    (room.online?.[room.host]
+      ? ''
+      : ' · нет связи. Ждём возвращения 3 минуты.' +
+        (room.gone?.[room.host]
+          ? ' Смена ведущего в ' +
+            new Date(room.gone[room.host] + hostGraceMs).toLocaleTimeString('ru-RU')
+          : '')) +
     '</p>';
   if (!host() || !connected.length) return status;
   return (

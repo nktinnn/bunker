@@ -414,7 +414,35 @@ async function main() {
       await all((p) => p.waitForFunction(() => hand && room.step === 0));
       const second = await a.evaluate(() => hand);
       await a.evaluate(() => fm.db.goOffline());
-      await b.waitForFunction(() => room.host !== room.settings.firstHost, null, { timeout: 17000 });
+      await b.waitForFunction(() => !!room.gone?.[room.host] && !!fm.succession);
+      await denied(b, 'board/host', bid);
+      await denied(b, 'board/gone/' + aid, Date.now() - 180000);
+      await a.evaluate(() => fm.db.goOnline());
+      await b.waitForFunction(
+        () => room.online?.[room.host] && !room.gone?.[room.host] && !fm.succession,
+      );
+      assert.equal(await b.evaluate(() => room.host), aid);
+      await a.evaluate(() => fm.db.goOffline());
+      await b.waitForFunction(() => !!room.gone?.[room.host] && !!fm.succession);
+      // Advance the emulator's saved disconnect time without changing the browser clock.
+      const url =
+        'http://127.0.0.1:9000/rooms/' +
+        code +
+        '/board/gone/' +
+        aid +
+        '.json?ns=demo-bunker-default-rtdb';
+      const age = (ms) =>
+        fetch(url, {
+          method: 'PUT',
+          headers: { authorization: 'Bearer owner' },
+          body: JSON.stringify(Date.now() - ms),
+        });
+      assert.ok((await age(175000)).ok);
+      await b.waitForFunction(() => Date.now() - room.gone[room.host] > 170000);
+      await denied(b, 'board/host', bid);
+      assert.ok((await age(180001)).ok);
+      await b.waitForFunction(() => room.host !== room.settings.firstHost);
+      console.log('Host reconnect, three-minute server guard and takeover OK');
       const owner = (await b.evaluate(() => host())) ? b : c;
       const guest = owner === b ? c : b;
       owner.on('dialog', (d) => d.accept());

@@ -1,3 +1,4 @@
+const hostGraceMs = 3 * 60 * 1000;
 class FirebaseManager {
   async init() {
     const local = ['localhost', '127.0.0.1'].includes(location.hostname);
@@ -23,6 +24,9 @@ class FirebaseManager {
       }, reject);
     });
     this.uid = (auth.currentUser || (await auth.signInAnonymously()).user).uid;
+    this.db.ref('.info/serverTimeOffset').on('value', (s) => {
+      this.offset = s.val() || 0;
+    });
     this.db.ref('.info/connected').on('value', (s) => {
       document.getElementById('offline').hidden = s.val();
     });
@@ -98,13 +102,22 @@ class FirebaseManager {
     }
     localStorage.setItem('lastRoom', code);
     const online = board.child('online/' + this.uid);
+    const markOffline = () =>
+      board.onDisconnect().update({
+        ['online/' + this.uid + '/' + this.link.key]: null,
+        ['gone/' + this.uid]: firebase.database.ServerValue.TIMESTAMP,
+      });
     this.db.ref('.info/connected').on('value', async (snap) => {
       if (!snap.val() || this.leaving) return;
       const link = online.push();
       this.link = link;
       try {
-        await link.onDisconnect().remove();
-        if (!this.leaving) await link.set(true);
+        await markOffline();
+        if (!this.leaving)
+          await board.update({
+            ['online/' + this.uid + '/' + link.key]: true,
+            ['gone/' + this.uid]: null,
+          });
       } catch (e) {
         if (!this.leaving) onError(e);
       }
@@ -127,7 +140,7 @@ class FirebaseManager {
         this.base
           .onDisconnect()
           .cancel()
-          .then(() => this.link?.onDisconnect().remove())
+          .then(() => this.link && markOffline())
           .catch(onError);
       }
     };
@@ -144,23 +157,7 @@ class FirebaseManager {
         if (this.leaving) return;
         watch(value);
         if (value && !this.ballotPending) render(value);
-        if (!value || value.online?.[value.host] || !value.online?.[this.uid] || !value.control) {
-          clearTimeout(this.succession);
-          this.succession = null;
-        } else if (!this.succession) {
-          this.succession = setTimeout(
-            async () => {
-              this.succession = null;
-              if (this.leaving || this.latest.online?.[this.latest.host]) return;
-              try {
-                await board.child('host').set(this.uid);
-              } catch (e) {
-                if (e.code !== 'PERMISSION_DENIED') onError(e);
-              }
-            },
-            8000 + Object.keys(value.players).sort().indexOf(this.uid) * 350,
-          );
-        }
+        this.scheduleSuccession(value, onError);
       },
       (e) => {
         if (!this.leaving) onError(e);
@@ -168,8 +165,50 @@ class FirebaseManager {
     );
   }
 
+  scheduleSuccession(value, onError, retry = false) {
+    clearTimeout(this.succession);
+    this.succession = null;
+    if (this.leaving || !value?.control || value.online?.[value.host] || !value.online?.[this.uid])
+      return;
+    const since = value.gone?.[value.host];
+    if (!since) {
+      // A client running the previous release may not have registered a timestamp.
+      this.board
+        .child('gone/' + value.host)
+        .set(firebase.database.ServerValue.TIMESTAMP)
+        .catch((e) => {
+          if (e.code !== 'PERMISSION_DENIED') onError(e);
+        });
+      return;
+    }
+    const rank = Object.keys(value.online).sort().indexOf(this.uid);
+    const delay = since + hostGraceMs - Date.now() - (this.offset || 0);
+    this.succession = setTimeout(
+      async () => {
+        const current = this.latest;
+        if (
+          this.leaving ||
+          !current?.online?.[this.uid] ||
+          current.host !== value.host ||
+          current.online[current.host] ||
+          current.gone?.[current.host] !== since
+        )
+          return;
+        try {
+          await this.updateBallot({ host: this.uid });
+        } catch (e) {
+          if (e.code !== 'PERMISSION_DENIED') onError(e);
+        }
+        // A server clock correction or another pending update can defer a claim.
+        if (this.latest?.host === value.host) this.scheduleSuccession(this.latest, onError, true);
+      },
+      Math.max(retry ? 1500 : 100, delay + 100) + rank * 100,
+    );
+  }
+
   async leave(room) {
     this.leaving = true;
+    clearTimeout(this.succession);
     try {
       if (room.step == null) {
         if (room.host === this.uid) {
@@ -179,6 +218,7 @@ class FirebaseManager {
           const name = room.players[this.uid];
           await this.board.update({
             ['players/' + this.uid]: null,
+            ['gone/' + this.uid]: null,
             ['online/' + this.uid]: null,
             ['names/n' + name.toLowerCase()]: null,
             count: firebase.database.ServerValue.increment(-1),
@@ -201,7 +241,7 @@ class FirebaseManager {
       owners: null,
     };
     for (const field of Object.keys(room)) {
-      if (!['host', 'count', 'players', 'names', 'match', 'control', 'online'].includes(field))
+      if (!['host', 'count', 'players', 'names', 'match', 'control', 'online', 'gone'].includes(field))
         update['board/' + field] = null;
     }
     await this.saveWithExpiry(this.base, update, null);
